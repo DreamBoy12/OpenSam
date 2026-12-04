@@ -1,0 +1,14 @@
+# Copy to workspace_policy.yaml; the real file is ignored by Git.
+# No projects are readable until explicitly registered here.
+projects: {}
+# Example registration (fictional names only):
+#   ExampleApp: null
+#   ExampleOps:
+#     files: [AGENTS.md, README.md, scripts/query.py]
+#     markdown_dirs: [.harness-local]
+private_files: []
+# Empty means no sender can confirm a pending modification.
+approver_name: ""
+# Optional machine-specific prompt, loaded verbatim. Never put secrets here.
+# Preserve the common rules: read-only tools, project authorization and no secrets.
+system_prompt: ""

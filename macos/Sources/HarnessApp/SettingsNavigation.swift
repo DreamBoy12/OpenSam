@@ -1,0 +1,70 @@
+import Foundation
+import Combine
+
+enum SettingsPage: String, CaseIterable, Identifiable {
+    case chat, appearance, permissions, connection, agents, deepSeek, externalServices, documentWatch, service, detail
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .chat: return "返回聊天"
+        case .appearance: return "外观"
+        case .permissions: return "聊天权限"
+        case .connection: return "连接设置"
+        case .agents: return "Agent"
+        case .deepSeek: return "DeepSeek API"
+        case .externalServices: return "外部服务"
+        case .documentWatch: return "文档同步策略"
+        case .service: return "服务管理"
+        case .detail: return "会话详情"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .chat: return "arrow.left"
+        case .appearance: return "circle.lefthalf.filled"
+        case .permissions: return "slider.horizontal.3"
+        case .connection: return "link"
+        case .agents: return "person.2"
+        case .deepSeek: return "key"
+        case .externalServices: return "antenna.radiowaves.left.and.right"
+        case .documentWatch: return "doc.text.magnifyingglass"
+        case .service: return "network"
+        case .detail: return "info.circle"
+        }
+    }
+}
+
+/// Editable settings pages own their exit decision; all navigation uses this same gate.
+@MainActor final class SettingsNavigation: ObservableObject {
+    @Published private(set) var page: SettingsPage = .chat
+    @Published private(set) var requested: SettingsPage?
+    @Published var permissionBusy = false
+    @Published var editingBusy = false
+    @Published var hasUnsavedChanges = false
+    private var lastPage: SettingsPage = Bundle.main.bundleIdentifier == "local.cybersam.desktop" ? .externalServices : .appearance
+    var isPresented: Bool { page != .chat }
+    var isBusy: Bool { permissionBusy || editingBusy }
+
+    func open() { if !isPresented { select(lastPage) } }
+    func toggle() { if isPresented { select(.chat) } else { open() } }
+    func select(_ destination: SettingsPage) {
+        guard destination != page, !isBusy else { return }
+        if page == .permissions || (hasUnsavedChanges && [.agents, .documentWatch].contains(page)) {
+            requested = destination
+        } else {
+            move(to: destination)
+        }
+    }
+    func finishNavigation() {
+        guard let destination = requested else { return }
+        requested = nil
+        hasUnsavedChanges = false
+        move(to: destination)
+    }
+    func cancelNavigation() { requested = nil }
+    private func move(to destination: SettingsPage) {
+        page = destination
+        hasUnsavedChanges = false
+        if destination != .chat { lastPage = destination }
+    }
+}

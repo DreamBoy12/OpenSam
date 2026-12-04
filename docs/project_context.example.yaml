@@ -1,0 +1,13 @@
+# 可选：复制为 docs/project_context.yaml，填写本机项目背景。
+# docs/project_context.yaml 是本地配置，不提交到 Git。
+# 修改后重启 IM Bridge 生效；不要填写密钥或凭证。
+# 此文件仅提供项目背景，不更改 Agent 的访问权限。
+
+projects:
+  example_project:
+    name: "示例项目"
+    path: "/path/to/your/project"
+    description: "填写项目用途、主要功能和边界。"
+    key_dirs:
+      - "src/ - 项目源码"
+      - "docs/ - 项目文档"

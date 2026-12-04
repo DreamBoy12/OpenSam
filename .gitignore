@@ -1,0 +1,68 @@
+# Sensitive configuration
+/codespace/
+/local-records/
+
+config.yaml
+config.*.yaml
+!config.example.yaml
+*.env
+.env
+.env.*
+!.env.example
+!.env.sample
+docs/project_context.yaml
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Runtime data
+data/
+logs/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local editor and sharing artifacts
+.idea/
+.vscode/
+.trae-html-share-packages/
+
+# macOS build products
+macos/.build/
+macos/.swiftpm/
+macos/dist/
+
+# Machine workspace and private project metadata
+/projects/
+/requirements/register.md
+/docs/workspace_policy.yaml
+.harness-local/
+*.local.yaml
+*.local.yml
+*.local.json
+*.sqlite
+*.sqlite3
+*.db
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Historical local evidence (preserved on disk, not distributed)
+/docs/architecture/versions/v0.*.md
+/docs/architecture/versions/v1.[0-8].*.md
+/docs/architecture/iterations/v0.*.md
+/docs/architecture/iterations/v1.[0-8].*.md
+/docs/im-bridge/operations/
+/docs/standards/versions/0.2.*.json
+/work-summary-*.html

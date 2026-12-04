@@ -1,0 +1,17 @@
+dingtalk-stream==0.24.3  # enterprise bot Stream receiver
+# DWS mode (default) uses the dws CLI binary instead, no Python package needed
+# lark-oapi is only needed for legacy "sdk" mode (pip install lark-oapi>=1.3.0)
+# CLI mode (default) uses lark-cli binary instead, no Python package needed
+httpx>=0.27.0
+PyYAML>=6.0
+aiofiles>=23.0
+fastapi>=0.110.0
+uvicorn>=0.29.0
+
+python-multipart>=0.0.9  # existing file upload API
+
+python-socks[asyncio]==2.8.2  # websockets system SOCKS proxy support
+
+Pillow>=11.0  # bounded image previews for the CyberSAM multimodal loop
+cryptography>=42  # decrypt owner-authorized personal WeChat image messages
+pyobjc-framework-Security>=11.0; sys_platform == "darwin"  # CyberSAM local Keychain credentials

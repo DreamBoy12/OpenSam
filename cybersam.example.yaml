@@ -1,0 +1,117 @@
+# ============================================================
+# cyberSAM 配置示例 — 飞书单通道
+# ============================================================
+# 用法：复制为 cyberSAM 工作区内的 config.yaml，再填入本机飞书信息。
+#   cp config.cybersam.example.yaml config.yaml
+#
+# 与 SAM 的区别只在这里的取值，目录结构没有差别：
+#   - 只启用飞书，钉钉段显式关闭
+#   - 控制服务与 API 端口改为 8792 / 8793，避开 SAM 的 8790 / 8791
+#   - 会话库、附件、日志放在独立子目录，便于同机并存时核对归属
+# 真实配置不提交；示例文件只保留结构与占位值。
+# ============================================================
+
+# 若桌面聊天与独立飞书接收器分别配置，在桌面配置中指定已有的接收配置。
+# v1.34.0 原生 App 启动时使用此配置，退出时回收接收器。
+# desktop:
+#   independent_feishu_config: "receiver.yaml"
+#   service_token_env: "LOCAL_BRIDGE_TOKEN"
+#   local_services:
+#     - name: "本机 Agent 桥接"
+#       cwd: "./agent"
+#       command: ["./bin/agent-bridge", "serve"]
+#       # when_file_exists: "./agent/enabled"
+# 子进程完成初始化后向环境变量 CYBERSAM_READY_FD 指定的文件描述符写入一行 JSON。
+# 成功写 {"ready":true}，失败写 {"error":"供用户查看的原因"}，然后关闭该描述符。
+
+dingtalk:
+  # 示例默认关闭钉钉。接入时启用并填写对应身份与准入配置。
+  enabled: false
+  mode: "stream"
+
+feishu:
+  enabled: true
+  mode: "cli"                  # 推荐；基于 lark-cli，无需在本文件保存 app_secret
+  cli_path: "lark-cli"
+  profile: ""                  # 与 SAM 共用同一账号时保持为空；需要独立身份时填 lark-cli 的 profile
+  send_as: "bot"               # 回复以机器人身份发出；留空则沿用 lark-cli 默认身份（SAM 即如此）
+  # SDK 模式才需要（mode: "sdk"）
+  app_id: "cli_your-feishu-app-id"
+  app_secret: "your-feishu-app-secret"
+  websocket:
+    enabled: true
+  events:
+    - "im.message.receive_v1"
+  # 群白名单：allow_group_only 为 true 时只处理下列群
+  allow_group_only: false
+  allowed_groups: []
+  #   - chat_id: "oc_xxxxxxxxxxxxxxxxxx"
+  #     name: "个人助手测试群"
+  # 只回复 @ 我们的群消息
+  only_reply_when_mentioned: false
+  private_only: false         # true 时仅处理 owner_open_id 本人的私聊
+  owner_open_id: ""            # 当前飞书应用下的本人 open ID
+  acknowledge_reaction: false  # 启用后用机器人身份在原消息下添加「收到」
+  sender_display_names: {}    # 本机消息显示名，键为本应用下的 open_id，值为姓名
+  # 云文档划词评论。启用前核对机器人权限，并填写最小白名单。
+  comments:
+    enabled: false
+    transport: "event"       # event 需发布飞书事件；poll 每 15 秒查白名单 Docx
+    all_mentions: false     # event 可启用，接收所有可访问云文档中的真实 @
+    reconcile_catalog: ""    # 可选：含 entries(document_id,status) 的知识库 SQLite 绝对路径，只读 active Docx
+    text_mention: ""        # 仅 poll 可选。菜单中无机器人时，可登记纯文本前缀如 "@cyberSam"
+    bot_open_id: ""
+    documents: []            # Docx 文件 token，Wiki 页面请填写底层 obj_token
+    authors: []              # 同一飞书应用下可触发的评论作者 open_id
+    agents: []               # App Agent 设置中的 ID，例如 "codex"
+
+codex:
+  mode: "cli"
+  cli:
+    command: "codex"
+    args: []
+    working_dir: ""
+    timeout: 300
+    env: {}
+
+agent:
+  loop_enabled: true           # DeepSeek 接待图文、待办与长上下文记忆，整理需求后路由给已配置的 Agent。
+  type: "codex"                # 切换为 "http" 时关闭 loop_enabled 并填写 agent.http 段落
+
+server:
+  host: "127.0.0.1"
+  port: 8792                   # SAM 使用 8790
+  file_storage: "./data/cybersam/files"
+  max_file_size_mb: 30
+  long_reply_threshold: 2000
+  reply_chunk_bytes: 3000
+
+api:
+  enabled: true
+  host: "127.0.0.1"
+  port: 8793                   # SAM 使用 8791
+  api_key: ""
+
+contacts:
+  dingtalk: {}
+  feishu:
+    # - alias: "me"
+    #   name: "本人"
+    #   open_id: "ou_xxxxxxxxxxxxx"
+  feishu_groups: []
+  dingtalk_groups: []
+
+session:
+  enabled: true
+  db_path: "./data/cybersam/im_bridge.db"
+  heartbeat_interval: 15
+  heartbeat_timeout: 60
+  timezone: "Asia/Shanghai"
+  page_size: 10
+  multi_agent_mode: false
+
+logging:
+  level: "info"
+  file: "./logs/cybersam.log"
+  max_size_mb: 10
+  backup_count: 5

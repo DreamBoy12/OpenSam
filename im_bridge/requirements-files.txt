@@ -1,0 +1,2 @@
+# Optional binary Excel parsing; other document readers use Python stdlib and local converters.
+xlrd==2.0.2

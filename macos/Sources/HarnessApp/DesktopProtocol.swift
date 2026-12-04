@@ -1,0 +1,583 @@
+import Foundation
+
+struct DesktopAgentEntry: Codable, Equatable, Identifiable {
+    var id: String = UUID().uuidString
+    var name = ""
+    var alias = ""
+    var kind = "http"
+    var enabled = true
+    var url = ""
+    var model = ""
+    var key_env = ""
+    var responsibility: String?
+}
+
+struct DesktopAgentSettings: Codable, Equatable {
+    var revision: Int
+    var default_id: String
+    var agents: [DesktopAgentEntry]
+    var issues: [String: String] = [:]
+
+    enum CodingKeys: String, CodingKey { case revision, default_id, agents, issues }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(revision, forKey: .revision)
+        try values.encode(default_id, forKey: .default_id)
+        try values.encode(agents, forKey: .agents)
+    }
+}
+import Combine
+import ImageIO
+import UniformTypeIdentifiers
+
+enum ConversationSource: String, CaseIterable {
+    case all, desktop, group, direct
+    case documentComment = "document_comment"
+
+    var label: String {
+        switch self {
+        case .all: return "全部"
+        case .desktop: return "本机"
+        case .group: return "群聊"
+        case .direct: return "单聊"
+        case .documentComment: return "云文档评论"
+        }
+    }
+
+    func matches(_ conversation: Conversation) -> Bool {
+        self == .all || self == conversation.historySource
+    }
+}
+
+struct Conversation: Codable, Identifiable, Hashable {
+    let id: String
+    let platform: String
+    let chat_id: String
+    let title: String
+    let is_direct: Int
+    let session_id: String
+    let updated_at: Double
+    var source: String { platform == "desktop" ? "本机" : platform == "dingtalk" ? "钉钉" : platform == "weixin" ? "微信" : "飞书" }
+    var historySource: ConversationSource {
+        if platform == "desktop" { return .desktop }
+        if platform == "feishu" && chat_id.hasPrefix("comment:") { return .documentComment }
+        return is_direct == 1 ? .direct : .group
+    }
+    var kind: String { historySource == .desktop ? "SAM" : historySource.label }
+    var displayTitle: String {
+        guard historySource == .group || historySource == .direct else { return title }
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let idPattern = #"^(?:o[uc]_[\w-]+|cid[\w+/=-]{12,}|[0-9]{8,}|[a-f0-9-]{24,})$"#
+        if name.isEmpty || name == chat_id || name.range(of: idPattern, options: [.regularExpression, .caseInsensitive]) != nil {
+            return historySource == .direct ? "私聊会话" : "群聊会话"
+        }
+        return name
+    }
+}
+
+struct FeishuCommentDocument {
+    let token: String
+    let fallbackURL: URL
+    private let commentID: String
+
+    init?(conversation: Conversation) {
+        guard conversation.historySource == .documentComment else { return nil }
+        let parts = conversation.chat_id.split(separator: ":", omittingEmptySubsequences: false)
+        let identifier = #"^[A-Za-z0-9_-]{1,128}\z"#
+        let paths = ["docx": "docx", "doc": "docs", "sheet": "sheets", "bitable": "base",
+                     "file": "file", "slides": "slides", "apps": "page"]
+        guard parts.count == 3 || parts.count == 4,
+              parts.dropFirst().allSatisfy({ $0.range(of: identifier, options: .regularExpression) != nil }),
+              let path = paths[parts.count == 3 ? "docx" : String(parts[1])] else { return nil }
+        let document = String(parts[parts.count - 2])
+        guard let fallback = URL(string: "https://my.feishu.cn/\(path)/\(document)") else { return nil }
+        token = document
+        commentID = String(parts[parts.count - 1])
+        fallbackURL = fallback
+    }
+
+    func trustedURL(_ url: URL) -> URL? {
+        guard url.scheme == "https", url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443, let host = url.host,
+              ["feishu.cn", "larksuite.com"].contains(where: { host == $0 || host.hasSuffix("." + $0) }),
+              url.path == fallbackURL.path, url.query == nil, url.fragment == nil else { return nil }
+        return url
+    }
+
+    func commentURL(from documentURL: URL?) -> URL {
+        let base = documentURL.flatMap(trustedURL) ?? fallbackURL
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return base }
+        // Match the permalink copied from a Feishu Docx comment card.
+        components.queryItems = [
+            URLQueryItem(name: "comment_id", value: commentID),
+            URLQueryItem(name: "comment_type", value: "0"),
+            URLQueryItem(name: "comment_anchor", value: "true")
+        ]
+        return components.url ?? base
+    }
+}
+
+struct ChatMessage: Codable, Identifiable, Equatable {
+    let id: Int
+    let role: String
+    let sender_id: String
+    let sender_name: String
+    let corp_id: String
+    let text: String
+    let files: [String]
+    let status: String
+    let created_at: Double
+    let execution: ExecutionRecord?
+    var attachments: [ImageAttachment]? = nil
+    var message_key: String? = nil
+    var reception: ReceptionTurn? = nil
+    var jobs: [EngineeringTask]? = nil
+    var sender_display_name: String? = nil
+    var reply_footer: String? = nil
+    var signedText: String {
+        guard let footer = reply_footer, !footer.isEmpty else { return text }
+        return text.isEmpty ? footer : text + "\n\n" + footer
+    }
+    var showsAgentWork: Bool { role == "user" ? reception != nil || !(jobs ?? []).isEmpty : reception == nil && !(jobs ?? []).isEmpty }
+    // Present the current assistant name without rewriting historical message data.
+    var author: String {
+        if role == "assistant" { return sender_id.hasPrefix("agent:") ? sender_name : "SAM" }
+        if let sender_display_name, !sender_display_name.isEmpty { return sender_display_name }
+        return sender_name.isEmpty || sender_name == sender_id ? "用户" : sender_name
+    }
+}
+/// Match replies by persisted identity, never by their position in an interleaved history.
+struct ChatTurnDisplay: Identifiable {
+    let id: Int
+    var question: ChatMessage?
+    var answers: [ChatMessage]
+    var work: ChatMessage? { question ?? answers.first }
+
+    static func group(_ messages: [ChatMessage]) -> [Self] {
+        var groups: [Self] = []
+        var owners: [String: Int] = [:]
+        var jobOwners: [String: Int] = [:]
+        for message in messages where message.role == "user" {
+            groups.append(Self(id: message.id, question: message, answers: []))
+            let index = groups.count - 1
+            if let key = message.message_key { owners[key] = index; owners[key + ":reply"] = index }
+            if let turn = message.reception {
+                owners["turn:" + turn.turn_id + ":final"] = index
+                turn.result_message_keys.forEach { owners[$0] = index }
+            }
+            for job in message.jobs ?? [] {
+                jobOwners[job.job_id] = index
+                if !job.result_message_key.isEmpty { owners[job.result_message_key] = index }
+            }
+        }
+        for message in messages where message.role != "user" {
+            let owner = message.message_key.flatMap { owners[$0] }
+                ?? message.reception.flatMap { owners[$0.message_key] }
+                ?? (message.jobs ?? []).compactMap { jobOwners[$0.job_id] }.first
+            if let owner { groups[owner].answers.append(message) }
+            else {
+                groups.append(Self(id: message.id, question: nil, answers: [message]))
+                let index = groups.count - 1
+                if let turn = message.reception { owners[turn.message_key] = index }
+                for job in message.jobs ?? [] { jobOwners[job.job_id] = index }
+            }
+        }
+        return groups.sorted { $0.id < $1.id }
+    }
+}
+struct ExecutionStep: Codable, Identifiable, Equatable {
+    let id: Int
+    let kind: String
+    let title: String
+    let text: String
+    let status: String
+    let updated_at: Double
+    var item_key: String? = nil
+}
+struct ExecutionPage: Codable {
+    let steps: [ExecutionStep]
+    let has_older_steps: Bool
+}
+struct ExecutionRecord: Codable, Identifiable, Equatable {
+    let id: String
+    let state: String
+    let started_at: Double
+    let updated_at: Double
+    let ended_at: Double?
+    let steps: [ExecutionStep]
+    let has_older_steps: Bool
+    var active: Bool { state == "running" }
+    var label: String {
+        switch state {
+        case "running":
+            return steps.contains { $0.item_key == "local-followup-queue" && $0.status == "running" }
+                ? "等待本机 Agent" : "处理中"
+        case "completed": return "已完成"
+        case "failed": return "处理失败"
+        case "interrupted": return "处理已中断"
+        default: return "状态待确认"
+        }
+    }
+    var symbol: String {
+        switch state {
+        case "completed": return "checkmark.circle"
+        case "failed": return "exclamationmark.circle"
+        case "interrupted": return "pause.circle"
+        default: return "clock"
+        }
+    }
+    func elapsed(at now: Date) -> String {
+        let seconds = max(0, Int((ended_at ?? now.timeIntervalSince1970) - started_at))
+        return seconds < 60 ? "\(seconds) 秒" : "\(seconds / 60) 分 \(seconds % 60) 秒"
+    }
+}
+struct ExternalProcess: Codable, Identifiable, Equatable {
+    let pid: Int
+    let started: String
+    let mode: String
+    let fingerprint: String
+    var id: Int { pid }
+}
+struct ChannelHealth: Codable, Identifiable, Equatable {
+    let platform: String
+    let state: String
+    let detail: String
+    let changed_at: Double
+    var id: String { platform }
+    var name: String { platform == "dingtalk" ? "钉钉" : platform == "weixin" ? "微信" : "飞书" }
+    var label: String {
+        switch state {
+        case "online": return "在线"
+        case "failed": return "连接失败"
+        case "connecting": return "连接中"
+        case "disabled": return "未启用"
+        case "stopped": return "已停止"
+        default: return "连接待确认"
+        }
+    }
+}
+struct BridgeStatus: Codable, Equatable {
+    let running: Bool
+    let pid: Int?
+    var external: [ExternalProcess]? = nil
+    var channels: [ChannelHealth]? = nil
+    var services: [DesktopServiceStatus]? = nil
+    var hasExternal: Bool { !(external ?? []).isEmpty }
+    var online: Bool { (channels ?? []).contains { $0.state == "online" } }
+    var failed: Bool { (channels ?? []).contains { $0.state == "failed" } }
+    var title: String {
+        if !running && !hasExternal { return "IM 接收未开启" }
+        if failed { return "平台连接异常" }
+        if online { return (channels ?? []).filter { $0.state == "online" }.map { $0.name + "在线" }.joined(separator: " · ") }
+        return "平台连接待确认"
+    }
+}
+struct Health: Codable { let version: String; let session_enabled: Bool; let dingtalk_stream: Bool }
+
+/// A cached online row must never outlive a lost control connection or receiver.
+struct IMConnectionIndicator {
+    let online: Bool
+    let label: String
+    static func resolve(platform: String, connected: Bool, reliable: Bool, bridge: BridgeStatus) -> Self {
+        guard connected else { return Self(online: false, label: "未连接本地服务") }
+        guard reliable else { return Self(online: false, label: "状态读取失败，连接待确认") }
+        let channel = bridge.channels?.first { $0.platform == platform }
+        guard bridge.running || bridge.hasExternal else {
+            return Self(online: false, label: channel?.state == "disabled" ? "未启用" : "IM 接收未开启")
+        }
+        guard let channel else { return Self(online: false, label: "连接待确认") }
+        return Self(online: channel.state == "online", label: channel.label)
+    }
+}
+struct Entry: Codable, Equatable {
+    var id = ""
+    var name = ""
+    var corp_id: String? = nil
+    var corp_name: String? = nil
+}
+struct Policy: Codable, Equatable {
+    var group_mode = "allowlist"
+    var direct_mode = "deny"
+    var groups: [Entry] = []
+    var users: [Entry] = []
+}
+struct Saved: Codable { let saved: Bool }
+struct MessageReceipt: Decodable {
+    let saved: Bool
+    let reply: ChatMessage?
+}
+struct StartupEndpoint: Codable { let port: Int; let pid: Int32 }
+struct StartupFailure: Decodable { let pid: Int32; let detail: String }
+struct DesktopServiceStatus: Codable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let state: String
+    let detail: String
+    var label: String {
+        switch state {
+        case "ready": return "已就绪"
+        case "failed": return "异常"
+        case "stopped": return "已停止"
+        case "starting": return "检查中"
+        default: return "待启动"
+        }
+    }
+}
+struct APIError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+struct ImageAttachment: Codable, Identifiable, Equatable {
+    let attachment_id: String
+    let mime_type: String
+    let size: Int
+    let width: Int
+    let height: Int
+    let status: String
+    var preview_url: String? = nil
+    var kind: String? = nil
+    var filename: String? = nil
+    var part_index: Int? = nil
+    var id: String { attachment_id }
+    var available: Bool { status == "ready" }
+    var isDocument: Bool { kind == "file" || mime_type == "application/octet-stream" }
+}
+
+struct AttachmentCapabilities: Decodable {
+    var history_contract: String?
+    let features: [String]
+}
+
+/// Reception, engineering execution and delivery are independent business states.
+struct ReceptionTurn: Codable, Equatable, Identifiable {
+    let conversation_id: String
+    let turn_id: String
+    let client_message_id: String
+    let message_key: String
+    let status: String
+    let status_url: String
+    let result_message_keys: [String]
+    let job_ids: [String]
+    let context_update_id: String
+    let error_code: String
+    let updated_at: Double
+    var id: String { turn_id }
+    var active: Bool { ["accepted", "interpreting"].contains(status) }
+    var label: String {
+        switch status {
+        case "accepted": return "等待接待"
+        case "interpreting": return "正在接待"
+        case "awaiting_user": return "等待你补充"
+        case "answered": return context_update_id.isEmpty ? "已回复" : job_ids.isEmpty ? "工程补充已排队" : "补充已交接工程"
+        case "engineering_queued": return "已交接工程"
+        case "failed": return "接待失败"
+        case "needs_reconciliation": return "接待状态待核对"
+        default: return "接待状态待确认"
+        }
+    }
+}
+
+struct EngineeringProgress: Codable, Equatable, Identifiable {
+    let key: String
+    let kind: String
+    let title: String
+    let text: String
+    let status: String
+    let updated_at: Double
+    var id: String { key }
+}
+struct EngineeringResult: Codable, Equatable { let status: String; let text: String }
+struct TaskDelivery: Codable, Equatable, Identifiable {
+    let delivery_id: String
+    let channel: String
+    let status: String
+    let part_index: Int
+    let part_count: Int
+    let error_code: String
+    let updated_at: Double
+    var id: String { delivery_id }
+}
+struct EngineeringTask: Codable, Equatable, Identifiable {
+    let conversation_id: String
+    let job_id: String
+    let status: String
+    let created_at: Double
+    let updated_at: Double
+    var progress: [EngineeringProgress]
+    let result_message_key: String
+    let result: EngineeringResult?
+    let delivery_status: String
+    let deliveries: [TaskDelivery]
+    let can_cancel: Bool
+    let context_update_ids: [String]
+    var id: String { job_id }
+    var active: Bool { ["queued", "dispatching", "running"].contains(status) }
+    var label: String { Self.label(status) }
+    static func label(_ status: String) -> String {
+        switch status {
+        case "queued": return "工程已排队"
+        case "dispatching": return "工程准备执行"
+        case "running": return "工程执行中"
+        case "succeeded": return "工程已完成"
+        case "failed": return "工程失败"
+        case "cancelled": return "工程已取消"
+        case "needs_reconciliation": return "工程状态待核对"
+        default: return "工程状态待确认"
+        }
+    }
+    var deliveryLabel: String { Self.deliveryLabel(delivery_status) }
+    static func deliveryLabel(_ status: String) -> String {
+        switch status {
+        case "not_created": return "结果尚未生成"
+        case "pending": return "结果待送达"
+        case "sending": return "正在发送结果"
+        case "sent": return "结果已保存到本地或平台已接收"
+        case "failed": return "结果送达失败"
+        case "unknown": return "送达结果未知，未自动重发"
+        default: return "送达状态待确认"
+        }
+    }
+}
+struct ActiveWorkItem: Codable, Equatable, Identifiable {
+    let kind: String
+    let conversation_id: String
+    let turn_id: String
+    let job_id: String
+    let status: String
+    let delivery_status: String
+    let updated_at: Double
+    var id: String { kind + ":" + (job_id.isEmpty ? turn_id : job_id) }
+    var active: Bool { kind == "reception" ? ["accepted", "interpreting"].contains(status) : ["queued", "dispatching", "running"].contains(status) }
+}
+struct ActiveWorkPage: Codable { let items: [ActiveWorkItem]; let has_more: Bool }
+
+struct ConversationHistory {
+    var messages: [ChatMessage]
+    var hasOlder: Bool
+}
+
+struct PendingMessage {
+    let fingerprint: Data
+    let key: String
+    let body: Data
+    let usesAsyncTurns: Bool
+}
+struct AcceptedTurnRetry {
+    let conversationID: String
+    let turnID: String
+    let body: Data
+}
+
+enum ImageUploadState: Equatable {
+    case pending, uploading(Double), failed(String), ready
+}
+
+struct DraftImage: Identifiable {
+    let id: UUID
+    let filename: String
+    let mimeType: String
+    let data: Data
+    let thumbnail: Data
+    let width: Int
+    let height: Int
+    var state: ImageUploadState = .pending
+    var attachment: ImageAttachment? = nil
+}
+
+enum ImageInputLimits {
+    static let count = 4
+    static let fileBytes = 10 * 1024 * 1024
+    static let totalBytes = 20 * 1024 * 1024
+    static let pixels = 16_000_000
+
+    /// Inspect bytes and match a selected file's extension before decoding.
+    static func prepare(_ input: Data, filename: String, clipboard: Bool = false) throws -> DraftImage {
+        guard !input.isEmpty, input.count <= (clipboard ? 64 * 1024 * 1024 : fileBytes) else {
+            throw APIError(message: "单张图片不能超过 10 MiB，请先缩小图片。")
+        }
+        guard let source = CGImageSourceCreateWithData(input as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(source) == 1,
+              let rawType = CGImageSourceGetType(source) as String?,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, width <= pixels / height else {
+            throw APIError(message: "图片无法读取、含多帧或超过 1600 万像素，请转换为静态 JPEG、PNG 或 WebP。")
+        }
+        let types = [UTType.jpeg.identifier: "image/jpeg", UTType.png.identifier: "image/png", UTType.webP.identifier: "image/webp"]
+        var bytes = input
+        let mime: String
+        if let accepted = types[rawType] { mime = accepted }
+        else if clipboard && rawType == UTType.tiff.identifier,
+                let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary) {
+            bytes = try png(image); mime = "image/png"
+        } else { throw APIError(message: "请先转换为静态 JPEG、PNG 或 WebP，再添加图片。") }
+        let suffix = mime == "image/jpeg" ? "jpg" : mime == "image/webp" ? "webp" : "png"
+        let localName = URL(fileURLWithPath: filename).lastPathComponent
+        let storedName: String
+        if clipboard {
+            // Clipboard image data has no original filename. A TIFF conversion
+            // explicitly creates a PNG; selected files never take this path.
+            storedName = URL(fileURLWithPath: localName).deletingPathExtension().lastPathComponent + "." + suffix
+        } else {
+            let ext = URL(fileURLWithPath: localName).pathExtension.lowercased()
+            let declared = ["jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"][ext]
+            guard declared == mime else { throw APIError(message: "图片内容与文件扩展名不一致，请正确导出为 JPEG、PNG 或 WebP 后重新选择。") }
+            storedName = localName
+        }
+        guard bytes.count <= fileBytes else { throw APIError(message: "单张图片不能超过 10 MiB，请先缩小图片。") }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 360,
+            kCGImageSourceShouldCacheImmediately: true]
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            throw APIError(message: "无法生成图片预览，请换一张图片。")
+        }
+        return DraftImage(id: UUID(), filename: storedName,
+            mimeType: mime, data: bytes, thumbnail: try png(thumbnail), width: width, height: height)
+    }
+
+    private static func png(_ image: CGImage) throws -> Data {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
+            throw APIError(message: "无法转换图片。")
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw APIError(message: "无法转换图片。") }
+        return data as Data
+    }
+}
+
+struct AttachmentLoadError: LocalizedError {
+    let message: String
+    let retryable: Bool
+    var errorDescription: String? { message }
+}
+
+/// Never follow an attachment redirect with the local control token.
+final class ImageRequestDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    let progress: (@Sendable (Double) -> Void)?
+    init(progress: (@Sendable (Double) -> Void)? = nil) { self.progress = progress }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        if totalBytesExpectedToSend > 0 { progress?(Double(totalBytesSent) / Double(totalBytesExpectedToSend)) }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+struct AgentActivity: Decodable, Equatable {
+    let execution: ActivityExecution?
+}
+struct ActivityExecution: Decodable, Equatable {
+    let id: String
+    let conversation_id: String
+    let state: String
+    let started_at: Double
+    let updated_at: Double
+    let ended_at: Double?
+    let kind: String?
+}

@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SAM 控制台</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background: #0a0e17; color: #c5d0e6; min-height: 100vh;
+  }
+  .container { max-width: 720px; margin: 0 auto; padding: 40px 20px; }
+  .header { text-align: center; margin-bottom: 40px; }
+  .header h1 {
+    font-size: 28px; font-weight: 700; color: #4fc3f7;
+    letter-spacing: 2px; margin-bottom: 8px;
+  }
+  .header p { color: #5a6a8e; font-size: 14px; }
+  .card {
+    background: #131826; border: 1px solid #1e2640; border-radius: 16px;
+    padding: 32px; margin-bottom: 24px;
+  }
+  .status-row { display: flex; align-items: center; gap: 16px; margin-bottom: 24px; }
+  .status-dot {
+    width: 12px; height: 12px; border-radius: 50%;
+    transition: all 0.3s; flex-shrink: 0;
+  }
+  .status-dot.running { background: #4caf50; box-shadow: 0 0 8px #4caf50; }
+  .status-dot.stopped { background: #f44336; box-shadow: 0 0 8px #f44336; }
+  .status-text { font-size: 18px; font-weight: 600; }
+  .status-text.running { color: #4caf50; }
+  .status-text.stopped { color: #f44336; }
+  .pid-text { color: #5a6a8e; font-size: 13px; margin-left: auto; }
+  .btn-group { display: flex; gap: 12px; }
+  .btn {
+    flex: 1; padding: 14px 24px; border: none; border-radius: 12px;
+    font-size: 15px; font-weight: 600; cursor: pointer; transition: all 0.2s;
+  }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn-start {
+    background: linear-gradient(135deg, #1b5e20, #2e7d32); color: white;
+  }
+  .btn-start:not(:disabled):hover { background: linear-gradient(135deg, #2e7d32, #388e3c); }
+  .btn-stop {
+    background: linear-gradient(135deg, #b71c1c, #c62828); color: white;
+  }
+  .btn-stop:not(:disabled):hover { background: linear-gradient(135deg, #c62828, #d32f2f); }
+  .btn-restart {
+    background: linear-gradient(135deg, #4527a0, #6a1b9a); color: white;
+  }
+  .btn-restart:not(:disabled):hover { background: linear-gradient(135deg, #6a1b9a, #7b1fa2); }
+  .logs {
+    background: #0d1117; border: 1px solid #1e2640; border-radius: 12px;
+    padding: 16px; max-height: 300px; overflow-y: auto;
+    font-family: 'SF Mono', 'Monaco', monospace; font-size: 12px;
+    line-height: 1.6; color: #8b9dc3;
+  }
+  .logs .log-line { white-space: pre-wrap; word-break: break-all; }
+  .logs .log-line.error { color: #ff6b6b; }
+  .logs .log-line.warn { color: #ffd93d; }
+  .logs .log-line.info { color: #6bcf7f; }
+  .section-title {
+    font-size: 14px; font-weight: 600; color: #4fc3f7;
+    margin-bottom: 12px; display: flex; align-items: center; gap: 8px;
+  }
+  .info-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px;
+  }
+  .info-item {
+    background: #0d1117; border: 1px solid #1e2640; border-radius: 8px;
+    padding: 12px 16px;
+  }
+  .info-label { font-size: 11px; color: #5a6a8e; text-transform: uppercase; letter-spacing: 1px; }
+  .info-value { font-size: 14px; color: #c5d0e6; margin-top: 4px; }
+  .toggle-row {
+    display: flex; align-items: center; gap: 12px;
+    background: #0d1117; border: 1px solid #1e2640; border-radius: 8px;
+    padding: 14px 16px; margin-bottom: 20px;
+  }
+  .toggle-desc { flex: 1; }
+  .toggle-title { font-size: 14px; color: #c5d0e6; font-weight: 600; }
+  .toggle-sub { font-size: 12px; color: #5a6a8e; margin-top: 2px; }
+  .toggle-hint { font-size: 11px; color: #e5a84b; margin-top: 4px; }
+  .switch { position: relative; width: 52px; height: 28px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; cursor: pointer; inset: 0;
+    background: #2d3550; border-radius: 28px; transition: 0.3s;
+  }
+  .slider:before {
+    content: ""; position: absolute; height: 22px; width: 22px;
+    left: 3px; top: 3px; background: #c5d0e6; border-radius: 50%;
+    transition: 0.3s;
+  }
+  input:checked + .slider { background: #2e7d32; }
+  input:checked + .slider:before { transform: translateX(24px); background: #fff; }
+  .toast {
+    position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%);
+    background: #1e2640; color: #c5d0e6; padding: 12px 24px;
+    border-radius: 8px; border: 1px solid #2d3550; font-size: 14px;
+    opacity: 0; transition: opacity 0.3s; pointer-events: none; z-index: 100;
+  }
+  .toast.show { opacity: 1; }
+  .refresh-hint { text-align: center; color: #5a6a8e; font-size: 12px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>SAM 控制台</h1>
+    <p>IM Bridge - DingTalk & Feishu to Codex</p>
+  </div>
+
+  <form id="authForm" class="card" hidden>
+    <label for="apiKey">API Key</label>
+    <input id="apiKey" type="password" autocomplete="off" required>
+    <button type="submit">连接</button>
+    <span id="authError" role="status"></span>
+  </form>
+  <div class="card">
+    <div class="status-row">
+      <div class="status-dot stopped" id="statusDot"></div>
+      <span class="status-text stopped" id="statusText">Stopped</span>
+      <span class="pid-text" id="pidText"></span>
+    </div>
+
+    <div class="info-grid">
+      <div class="info-item">
+        <div class="info-label">DingTalk</div>
+        <div class="info-value" id="dtStatus">--</div>
+      </div>
+      <div class="info-item">
+        <div class="info-label">Feishu</div>
+        <div class="info-value" id="fsStatus">--</div>
+      </div>
+      <div class="info-item">
+        <div class="info-label">Agent</div>
+        <div class="info-value" id="agentType">codex</div>
+      </div>
+      <div class="info-item">
+        <div class="info-label">Webhook Robot</div>
+        <div class="info-value" id="robotName">CyberSam</div>
+      </div>
+    </div>
+
+    <div class="toggle-row">
+      <div class="toggle-desc">
+        <div class="toggle-title">回复自己的消息</div>
+        <div class="toggle-sub">开启后，你 @SAM 也会收到回复；关闭则只回复群里其他人</div>
+        <div class="toggle-hint" id="toggleHint" style="display:none">已修改配置，重启 IM Bridge 后生效</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="selfReplyToggle">
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="btn-group">
+      <button class="btn btn-start" id="btnStart">Start</button>
+      <button class="btn btn-stop" id="btnStop" disabled>Stop</button>
+      <button class="btn btn-restart" id="btnRestart" disabled>Restart</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="section-title">Recent Logs</div>
+    <div class="logs" id="logBox">
+      <div class="log-line">Loading...</div>
+    </div>
+    <div class="refresh-hint">Auto-refresh every 5s</div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const API = window.location.origin + '/api';
+let isRunning = false;
+let apiKey = '';
+const authForm = document.getElementById('authForm');
+authForm.onsubmit = async event => {
+  event.preventDefault();
+  apiKey = document.getElementById('apiKey').value;
+  document.getElementById('apiKey').value = '';
+  await refreshStatus();
+  await refreshLogs();
+};
+
+async function fetchJSON(url, opts) {
+  try {
+    const headers = new Headers(opts?.headers);
+    if (apiKey) headers.set('X-API-Key', apiKey);
+    const r = await fetch(url, {...opts, headers, redirect: 'error'});
+    if (r.status === 401) {
+      authForm.hidden = false;
+      document.getElementById('authError').textContent = apiKey ? 'API Key 无效' : '请输入 API Key';
+      return {success: false, message: '需要有效的 API Key'};
+    }
+    if (r.ok && url.endsWith('/bridge/status')) authForm.hidden = true;
+    return await r.json();
+  } catch(e) {
+    return { error: e.message };
+  }
+}
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2500);
+}
+
+function updateUI(running, pid) {
+  isRunning = running;
+  const dot = document.getElementById('statusDot');
+  const text = document.getElementById('statusText');
+  const pidEl = document.getElementById('pidText');
+  const btnStart = document.getElementById('btnStart');
+  const btnStop = document.getElementById('btnStop');
+  const btnRestart = document.getElementById('btnRestart');
+
+  if (running) {
+    dot.className = 'status-dot running';
+    text.className = 'status-text running';
+    text.textContent = 'Running';
+    pidEl.textContent = 'PID: ' + pid;
+    btnStart.disabled = true;
+    btnStop.disabled = false;
+    btnRestart.disabled = false;
+  } else {
+    dot.className = 'status-dot stopped';
+    text.className = 'status-text stopped';
+    text.textContent = 'Stopped';
+    pidEl.textContent = '';
+    btnStart.disabled = false;
+    btnStop.disabled = true;
+    btnRestart.disabled = true;
+  }
+}
+
+async function refreshStatus() {
+  const [status, health, selfReply] = await Promise.all([
+    fetchJSON(API + '/bridge/status'),
+    fetchJSON(API + '/health'),
+    fetchJSON(API + '/config/self-reply'),
+  ]);
+  if (typeof status.running !== 'boolean') {
+    document.getElementById('statusText').textContent = status.message || '状态待确认';
+    for (const id of ['btnStart', 'btnStop', 'btnRestart', 'selfReplyToggle']) document.getElementById(id).disabled = true;
+    return;
+  }
+  document.getElementById('selfReplyToggle').disabled = false;
+  updateUI(status.running, status.pid);
+  const dt = health.services ? health.services.dingtalk : false;
+  const fs = health.services ? health.services.feishu : false;
+  document.getElementById('dtStatus').textContent = dt ? 'Enabled' : 'Disabled';
+  document.getElementById('fsStatus').textContent = fs ? 'Enabled' : 'Disabled';
+  const toggle = document.getElementById('selfReplyToggle');
+  if (selfReply.allow_self_messages !== undefined) {
+    toggle.checked = selfReply.allow_self_messages;
+  }
+}
+
+async function refreshLogs() {
+  const data = await fetchJSON(API + '/bridge/logs?lines=40');
+  const box = document.getElementById('logBox');
+  if (data.lines && data.lines.length > 0) {
+    box.innerHTML = data.lines.map(l => {
+      let cls = 'log-line';
+      if (l.includes('ERROR')) cls += ' error';
+      else if (l.includes('WARNING') || l.includes('WARN')) cls += ' warn';
+      else if (l.includes('INFO')) cls += ' info';
+      return '<div class="' + cls + '">' + escapeHtml(l) + '</div>';
+    }).join('');
+  } else {
+    box.innerHTML = '<div class="log-line">No logs yet</div>';
+  }
+  const logs = document.getElementById('logBox');
+  logs.scrollTop = logs.scrollHeight;
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+document.getElementById('btnStart').onclick = async () => {
+  showToast('Starting IM Bridge...');
+  const r = await fetchJSON(API + '/bridge/start', { method: 'POST' });
+  showToast(r.success ? 'Started (PID: ' + r.pid + ')' : r.message);
+  setTimeout(refreshStatus, 1000);
+  setTimeout(refreshLogs, 2000);
+};
+
+document.getElementById('btnStop').onclick = async () => {
+  showToast('Stopping IM Bridge...');
+  const r = await fetchJSON(API + '/bridge/stop', { method: 'POST' });
+  showToast(r.success ? 'Stopped' : r.message);
+  setTimeout(refreshStatus, 1000);
+};
+
+document.getElementById('btnRestart').onclick = async () => {
+  showToast('Restarting...');
+  await fetchJSON(API + '/bridge/stop', { method: 'POST' });
+  setTimeout(async () => {
+    const r = await fetchJSON(API + '/bridge/start', { method: 'POST' });
+    showToast(r.success ? 'Restarted (PID: ' + r.pid + ')' : r.message);
+    setTimeout(refreshStatus, 1000);
+    setTimeout(refreshLogs, 2000);
+  }, 2000);
+};
+
+document.getElementById('selfReplyToggle').onchange = async (e) => {
+  const value = e.target.checked;
+  showToast(value ? '开启回复自己的消息...' : '关闭回复自己的消息...');
+  const r = await fetchJSON(API + '/config/self-reply', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ value: value }),
+  });
+  if (r.success) {
+    const hint = document.getElementById('toggleHint');
+    hint.style.display = 'block';
+    showToast(r.message);
+    // Auto-restart bridge if it's running so the change takes effect
+    if (isRunning) {
+      setTimeout(async () => {
+        await fetchJSON(API + '/bridge/stop', { method: 'POST' });
+        setTimeout(async () => {
+          const sr = await fetchJSON(API + '/bridge/start', { method: 'POST' });
+          showToast(sr.success ? '已自动重启生效 (PID: ' + sr.pid + ')' : sr.message);
+          refreshStatus();
+        }, 2000);
+      }, 500);
+    }
+  } else {
+    showToast(r.message || 'Failed');
+    e.target.checked = !value;
+  }
+};
+
+refreshStatus();
+refreshLogs();
+setInterval(refreshStatus, 5000);
+setInterval(refreshLogs, 5000);
+</script>
+</body>
+</html>

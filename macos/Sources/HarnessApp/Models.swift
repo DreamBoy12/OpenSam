@@ -1,0 +1,910 @@
+import Foundation
+import Combine
+import ImageIO
+import UniformTypeIdentifiers
+
+@MainActor
+final class DesktopModel: ObservableObject {
+    let isCyberSAM: Bool
+    @Published var workspace = UserDefaults.standard.string(forKey: "workspace") ?? (Bundle.main.object(forInfoDictionaryKey: "HarnessWorkspace") as? String ?? "")
+    @Published var configPath = UserDefaults.standard.string(forKey: "configPath")
+        ?? (Bundle.main.object(forInfoDictionaryKey: "HarnessConfig") as? String ?? "config.yaml")
+    @Published var python = UserDefaults.standard.string(forKey: "python") ?? (Bundle.main.object(forInfoDictionaryKey: "HarnessPython") as? String ?? "/usr/bin/python3")
+    @Published var port = UserDefaults.standard.string(forKey: "port") ?? "18791"
+    @Published var activity: AgentActivity?
+    @Published var activityError: String?
+    @Published var composingConversation: String?
+    @Published var bridgeError: String?
+    @Published var connected = false
+    @Published var connecting = false
+    @Published var startupAlert: String?
+    private var didStartAtLaunch = false
+    private var reportedServices = ""
+    @Published var bridge = BridgeStatus(running: false, pid: nil)
+    @Published var health: Health?
+    @Published var conversations: [Conversation] = []
+    @Published var historyLoaded = false
+    @Published var historyError: String?
+    var loadedConversation: String?
+    @Published var selection: String?
+    @Published var messages: [ChatMessage] = []
+    @Published var drafts: [String: String] = [:]
+    @Published var imageDrafts: [String: [DraftImage]] = [:]
+    @Published var importingImages: [String: UUID] = [:]
+    @Published var imageAttachmentsAvailable = false
+    @Published var desktopAgentRoutingAvailable = false
+    @Published var feishuLocalFollowupsAvailable = false
+    @Published var documentWatchAvailable = false
+    @Published var desktopAgents: DesktopAgentSettings?
+    @Published var archiveAvailable = false
+    @Published var pagedHistoryAvailable = false
+    @Published var pagedConversationListAvailable = false
+    @Published var moreConversations = false
+    @Published var conversationCounts: [String:Int] = [:]
+    var listQuery = ""
+    var listSource: ConversationSource = .all
+    var listGeneration = 0
+    var listRequestID = 0
+    var listCursor: Conversation?
+    var loadingMoreConversations = false
+    var cachedSelection: Conversation?
+    var syncCursors: [String:String] = [:]
+    @Published var recoveryAvailable = false
+    @Published var memoryRetryAvailable = false
+    var connectionGeneration: Int { imageGeneration }
+    @Published var asyncTurnsAvailable = false
+    @Published var multipleActivitiesAvailable = false
+    @Published var workItems: [ActiveWorkItem] = []
+    @Published var workItemsError: String?
+    @Published var turnsByConversation: [String: [String: ReceptionTurn]] = [:]
+    @Published var tasksByConversation: [String: [String: EngineeringTask]] = [:]
+    @Published var sendingConversations: Set<String> = []
+    @Published var cancellingTasks: Set<String> = []
+    @Published var loadingTaskDetails: Set<String> = []
+    @Published var taskDetailErrors: [String: String] = [:]
+    @Published var acceptedTurnRetries: [String: AcceptedTurnRetry] = [:]
+    @Published var retryingTurns: Set<String> = []
+    @Published var submissionErrors: [String: String] = [:]
+    @Published var followLatestByConversation: [String: Bool] = [:]
+    var scrollAnchors: [String: Int] = [:]
+    var historyCache = HistoryCache()
+    private var cancelRequestIDs: [String: String] = [:]
+    private var capabilitiesLoaded = false
+    private var uploadTasks: [UUID: Task<Void, Never>] = [:]
+    private var imageGeneration = 0
+    private var pendingMessages: [String: PendingMessage] = [:]
+    @Published var creating = false
+    @Published var sending = false
+    @Published var sendingConversation: String?
+    @Published var controlling = false
+    @Published var error: String?
+    @Published var notice = ""
+    @Published var hasOlder = false
+    @Published var loadingMessages = false
+    var transport: URLSession = .shared
+    var imageTransport: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration)
+    }()
+    private var server: Process?
+    private var logHandle: FileHandle?
+    private var token = UUID().uuidString
+    private var activePort = "18791"
+    private var connectionScope: String?
+    private var refreshing = false
+    private var refreshGeneration: Int?
+    private var turnPollingGeneration: Int?
+    private var turnPollingOffset = 0
+    private var turnPollingTask: Task<Void, Never>?
+    private var messageGeneration = 0
+    var selected: Conversation? { conversations.first { $0.id == selection } ?? (cachedSelection?.id == selection ? cachedSelection : nil) }
+
+    init(isCyberSAM: Bool = false) {
+        self.isCyberSAM = isCyberSAM
+    }
+
+    func isSending(_ cid: String) -> Bool { sendingConversations.contains(cid) }
+
+    var hasActiveWork: Bool {
+        !sendingConversations.isEmpty || creating || activity?.execution?.state == "running"
+            || workItems.contains(where: \.active)
+            || turnsByConversation.values.contains { $0.values.contains(where: \.active) }
+            || tasksByConversation.values.contains { $0.values.contains(where: \.active) }
+    }
+
+    func supportsFeishuLocalFollowup(_ conversation: Conversation?) -> Bool {
+        feishuLocalFollowupsAvailable && conversation?.platform == "feishu"
+    }
+    @discardableResult private func remember(_ turn: ReceptionTurn) -> ReceptionTurn {
+        if let current = turnsByConversation[turn.conversation_id]?[turn.turn_id], current.updated_at > turn.updated_at { return current }
+        turnsByConversation[turn.conversation_id, default: [:]][turn.turn_id] = turn
+        return turn
+    }
+    @discardableResult private func remember(_ task: EngineeringTask, preserveProgress: Bool = false) -> EngineeringTask {
+        let current = tasksByConversation[task.conversation_id]?[task.job_id]
+        if let current, current.updated_at > task.updated_at { return current }
+        var merged = task
+        if preserveProgress && merged.progress.isEmpty { merged.progress = current?.progress ?? [] }
+        tasksByConversation[task.conversation_id, default: [:]][task.job_id] = merged
+        return merged
+    }
+    static func conversationPath(_ cid: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        return "/conversations/" + (cid.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")
+    }
+
+    private func response(_ path: String, method: String = "GET", body: Data? = nil, timeout: TimeInterval? = nil) async throws -> (Data, HTTPURLResponse) {
+        guard path.hasPrefix("/"), !path.hasPrefix("//"),
+              let url = URL(string: "http://127.0.0.1:\(activePort)\(path)") else { throw APIError(message: "端口格式无效") }
+        var req = URLRequest(url: url)
+        req.httpMethod = method; req.httpBody = body
+        if path == "/desktop-agents/deepseek-key" {
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        }
+        req.timeoutInterval = path == "/bridge/restart" ? 30 : path.hasPrefix("/directory/") ? 40 : path == "/health" ? 1 : (method == "POST" && path.hasSuffix("/messages") ? (asyncTurnsAvailable ? 65 : 660) : 10)
+        if let timeout { req.timeoutInterval = timeout }
+        req.setValue(token, forHTTPHeaderField: "X-Desktop-Token")
+        req.setValue(method == "PUT" && path.contains("/archives/") ? "application/zip" : "application/json", forHTTPHeaderField: "Content-Type")
+        let (data, raw) = try await transport.data(for: req, delegate: ImageRequestDelegate())
+        guard let http = raw as? HTTPURLResponse else { throw APIError(message: "无效的服务响应") }
+        return (data, http)
+    }
+
+    func archiveBytes(_ path: String) async throws -> Data {
+        let (data, response) = try await response(path, timeout:60)
+        guard response.statusCode == 200 && response.mimeType == "application/zip" else { throw APIError(message:"归档下载失败") }
+        return data
+    }
+
+    func request<T: Decodable>(_ path: String, method: String = "GET", body: Data? = nil, timeout: TimeInterval? = nil) async throws -> T {
+        let (data, response) = try await response(path, method: method, body: body, timeout: timeout)
+        guard 200..<300 ~= response.statusCode else {
+            let failure = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            throw APIError(message: (failure?["detail"] as? String) ?? (failure?["message"] as? String) ?? "服务请求失败（\(response.statusCode)）")
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func startAtLaunch() {
+        guard isCyberSAM, !didStartAtLaunch else { return }
+        didStartAtLaunch = true
+        Task { await connect() }
+    }
+
+    func finishForQuit() async {
+        let process = server
+        shutdown()
+        let deadline = ProcessInfo.processInfo.systemUptime + 85
+        while process?.isRunning == true && ProcessInfo.processInfo.systemUptime < deadline {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
+    func connect() async {
+        guard !connecting && !connected else { return }
+        guard FileManager.default.fileExists(atPath: workspace + "/im_bridge/desktop_server.py") else {
+            error = "请选择包含 im_bridge 的项目目录。"; return
+        }
+        guard let p = Int(port), (1024...65535).contains(p) else { error = "端口需在 1024–65535 之间。"; return }
+        connecting = true; error = nil; notice = ""
+        defer { connecting = false }
+        do {
+            shutdown()
+            let scope = workspace + "\0" + configPath
+            prepareConnectionScope(scope)
+            conversations = []; messages = []; selection = nil; health = nil
+            historyLoaded = false; historyError = nil; loadedConversation = nil
+            activity = nil; activityError = nil; composingConversation = nil
+            // Read through the app first, so macOS can present directory access
+            // on the owning app before a child interpreter waits on file access.
+            let source = try FileHandle(forReadingFrom: URL(fileURLWithPath: workspace + "/im_bridge/desktop_server.py"))
+            try source.close()
+            let venvConfig = URL(fileURLWithPath: python).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("pyvenv.cfg")
+            if FileManager.default.fileExists(atPath: venvConfig.path) { _ = try Data(contentsOf: venvConfig) }
+            token = UUID().uuidString; activePort = String(p)
+            let handshake = FileManager.default.temporaryDirectory.appendingPathComponent("harness-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at: handshake, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: handshake) }
+            let ready = handshake.appendingPathComponent("ready.json")
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: python)
+            process.currentDirectoryURL = URL(fileURLWithPath: workspace)
+            var config = configPath.hasPrefix("/") ? configPath : workspace + "/" + configPath
+            if isCyberSAM && configPath == "config.yaml" && !FileManager.default.fileExists(atPath: config) {
+                config = workspace + "/cybersam.example.yaml"
+            }
+            var arguments = ["-m", "im_bridge.desktop_server", "--workspace", workspace, "--config", config, "--port", activePort, "--ready-file", ready.path]
+            if isCyberSAM {
+                arguments.append("--desktop-agent-routing")
+                arguments.append("--manage-services")
+            }
+            process.arguments = arguments
+            var env = ProcessInfo.processInfo.environment
+            if isCyberSAM { env["CYBERSAM_AGENT_LOOP"] = "1" }
+            env["HARNESS_DESKTOP_TOKEN"] = token
+            env["HARNESS_DESKTOP_PARENT"] = String(ProcessInfo.processInfo.processIdentifier)
+            env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+            process.environment = env
+            let logs = URL(fileURLWithPath: workspace).appendingPathComponent("logs")
+            try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+            let log = logs.appendingPathComponent("desktop-launch.log")
+            if !FileManager.default.fileExists(atPath: log.path) { FileManager.default.createFile(atPath: log.path, contents: nil) }
+            let handle = try FileHandle(forWritingTo: log); try handle.seekToEnd()
+            process.standardOutput = handle; process.standardError = handle
+            try process.run(); server = process; logHandle = handle
+            for _ in 0..<180 {
+                try await Task.sleep(nanoseconds: 250_000_000)
+                let failureFile = handshake.appendingPathComponent("startup-error.json")
+                if let data = try? Data(contentsOf: failureFile),
+                   let failure = try? JSONDecoder().decode(StartupFailure.self, from: data),
+                   failure.pid == process.processIdentifier { throw APIError(message: failure.detail) }
+                if !process.isRunning { throw APIError(message: "控制服务启动失败（退出码 \(process.terminationStatus)），请查看 logs/desktop-launch.log 中本次启动的错误。") }
+                guard let data = try? Data(contentsOf: ready),
+                      let endpoint = try? JSONDecoder().decode(StartupEndpoint.self, from: data),
+                      endpoint.pid == process.processIdentifier,
+                      (1024...65535).contains(endpoint.port) else { continue }
+                activePort = String(endpoint.port)
+                if let result: Health = try? await request("/health") {
+                    health = result; connected = true
+                    notice = endpoint.port == p ? "本地连接端口：\(activePort)" : "首选端口 \(p) 已占用，已自动连接空闲端口 \(activePort)。"
+                    for key in (ProcessInfo.processInfo.arguments.contains("--ephemeral") ? [] : ["workspace", "configPath", "python", "port"]) {
+                        let values = ["workspace": workspace, "configPath": configPath, "python": python, "port": port]
+                        UserDefaults.standard.set(values[key], forKey: key)
+                    }
+                    await refresh(); return
+                }
+            }
+            throw APIError(message: "连接超时；请用“选择…”重新选择项目目录，并检查目录访问权限、端口占用及 logs/desktop-launch.log。")
+        } catch {
+            shutdown()
+            self.error = error.localizedDescription
+            if isCyberSAM { startupAlert = self.error }
+        }
+    }
+
+    /// In-memory drafts and unknown receipts survive reconnects to the same DB.
+    /// A different workspace/config never reuses attachment refs or message IDs.
+    func prepareConnectionScope(_ scope: String) {
+        if connectionScope != scope {
+            historyCache = HistoryCache(); turnsByConversation = [:]; tasksByConversation = [:]
+            pendingMessages = [:]; cancelRequestIDs = [:]; submissionErrors = [:]
+            acceptedTurnRetries = [:]; taskDetailErrors = [:]
+            drafts = [:]; imageDrafts = [:]; scrollAnchors = [:]; followLatestByConversation = [:]
+        }
+        connectionScope = scope
+    }
+
+    func shutdown() {
+        if let process = server, process.isRunning { process.terminate() }
+        server = nil; try? logHandle?.close(); logHandle = nil; connected = false
+        reportedServices = ""
+        activity = nil; activityError = nil; composingConversation = nil
+        imageGeneration += 1
+        messageGeneration += 1; loadingMessages = false
+        archiveAvailable = false
+        syncCursors = [:]; cachedSelection = nil
+        listCursor = nil; moreConversations = false; conversationCounts = [:]
+        listGeneration += 1; loadingMoreConversations = false; pagedHistoryAvailable = false
+        pagedConversationListAvailable = false
+        turnPollingTask?.cancel(); turnPollingTask = nil; turnPollingGeneration = nil
+        sendingConversations = []; sending = false; sendingConversation = nil
+        cancellingTasks = []; loadingTaskDetails = []; retryingTurns = []
+        uploadTasks.values.forEach { $0.cancel() }; uploadTasks.removeAll()
+        for key in Array(imageDrafts.keys) {
+            imageDrafts[key] = imageDrafts[key]?.map { image in
+                var restored = image
+                restored.state = image.attachment?.available == true ? .ready : .pending
+                return restored
+            }
+        }
+        importingImages.removeAll()
+        recoveryAvailable = false; memoryRetryAvailable = false
+        imageAttachmentsAvailable = false; asyncTurnsAvailable = false; multipleActivitiesAvailable = false; capabilitiesLoaded = false
+        desktopAgentRoutingAvailable = false; desktopAgents = nil
+        feishuLocalFollowupsAvailable = false
+        documentWatchAvailable = false
+        workItems = []; workItemsError = nil
+    }
+
+    func refresh(forceHistory: Bool = false) async {
+        if forceHistory, let cid = selection { syncCursors[cid] = nil }
+        let generation = imageGeneration
+        guard connected && (!refreshing || refreshGeneration != generation) else { return }
+        refreshing = true; refreshGeneration = generation
+        defer { if refreshGeneration == generation { refreshing = false; refreshGeneration = nil } }
+        if !capabilitiesLoaded { await refreshImageCapabilities() }
+        else if desktopAgentRoutingAvailable && desktopAgents == nil { try? await loadDesktopAgents() }
+        guard connected && generation == imageGeneration else { return }
+        if turnPollingTask == nil {
+            turnPollingTask = Task { [weak self] in
+                guard let self else { return }
+                await self.refreshTurns()
+                if generation == self.imageGeneration { self.turnPollingTask = nil }
+            }
+        }
+        do {
+            if pagedConversationListAvailable {
+                try await refreshConversationPage()
+            } else {
+                let items: [Conversation] = try await request("/conversations")
+                guard connected && generation == imageGeneration else { return }
+                if conversations != items { conversations = items }
+            }
+            guard connected && generation == imageGeneration else { return }
+            if !historyLoaded { historyLoaded = true }
+            if historyError != nil { historyError = nil }
+            if let cid = selection { await loadMessages(cid, quietly: true) }
+        } catch {
+            guard connected && generation == imageGeneration else { return }
+            if historyError != error.localizedDescription { historyError = error.localizedDescription }
+        }
+        guard connected && generation == imageGeneration else { return }
+        do {
+            let value: AgentActivity = try await request("/activity")
+            guard connected && generation == imageGeneration else { return }
+            if activity != value { activity = value }
+            if activityError != nil { activityError = nil }
+        } catch {
+            guard connected && generation == imageGeneration else { return }
+            if activityError != error.localizedDescription { activityError = error.localizedDescription }
+        }
+        if multipleActivitiesAvailable {
+            do {
+                let page: ActiveWorkPage = try await request("/activities")
+                guard connected && generation == imageGeneration else { return }
+                if workItems != page.items { workItems = page.items }
+                if workItemsError != nil { workItemsError = nil }
+            } catch {
+                guard connected && generation == imageGeneration else { return }
+                if workItemsError != "任务状态暂时无法同步" { workItemsError = "任务状态暂时无法同步" }
+            }
+        }
+        do {
+            let value: BridgeStatus = try await request("/bridge")
+            guard connected && generation == imageGeneration else { return }
+            if bridge != value { bridge = value }
+            if let rows = value.services {
+                let issues = rows.filter { $0.state == "failed" }.map { "\($0.name)：\($0.detail)" }.joined(separator: "\n")
+                if !issues.isEmpty && issues != reportedServices { startupAlert = issues }
+                reportedServices = issues
+            }
+            if bridgeError != nil { bridgeError = nil }
+        } catch {
+            guard connected && generation == imageGeneration else { return }
+            if bridgeError != error.localizedDescription { bridgeError = error.localizedDescription }
+            if self.error != error.localizedDescription { self.error = error.localizedDescription }
+            if bridge.channels != nil { bridge.channels = nil }
+        }
+        if server?.isRunning == false {
+            connected = false
+            self.error = "本地控制服务已退出，请重新连接。"
+        }
+    }
+
+    func retryFailedServices() async {
+        guard connected && !controlling else { return }
+        controlling = true
+        defer { controlling = false }
+        do {
+            bridge = try await request("/services/retry", method: "POST")
+            reportedServices = ""
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func loadMessages(_ cid: String, older: Bool = false, quietly: Bool = false) async {
+        guard selection == cid else { return }
+        if quietly && loadingMessages { return }
+        messageGeneration += 1
+        let generation = messageGeneration
+        loadingMessages = true
+        defer { if generation == messageGeneration { loadingMessages = false } }
+        do {
+            let before = older ? (messages.first?.id ?? 0) : 0
+            var page: [ChatMessage]
+            var reset = false
+            if pagedHistoryAvailable && !older {
+                let cursor = loadedConversation == cid ? syncCursors[cid] ?? "" : ""
+                let sync: HistoryDelta = try await request(Self.conversationPath(cid) + "/history-sync?cursor=\(cursor)&oldest=\(messages.first?.id ?? 0)")
+                guard selection == cid && generation == messageGeneration else { return }
+                syncCursors[cid] = sync.cursor
+                reset = sync.reset
+                page = sync.messages
+                if !reset && page.isEmpty { return }
+            } else { page = try await request(Self.conversationPath(cid) + "/messages?before=\(before)") }
+            guard selection == cid && generation == messageGeneration else { return }
+            for index in page.indices {
+                if let turn = page[index].reception, turn.conversation_id == cid { page[index].reception = remember(turn) }
+                page[index].jobs = page[index].jobs?.filter { $0.conversation_id == cid }.map { remember($0, preserveProgress: true) }
+            }
+            if older {
+                messages = page + messages
+                hasOlder = page.count == 100
+            } else if !reset && (quietly || pagedHistoryAvailable) && loadedConversation == cid {
+                let existing = Set(messages.map(\.id))
+                // Reload newest page so running/failed statuses are updated too.
+                let incoming = Dictionary(uniqueKeysWithValues: page.map { ($0.id, $0) })
+                let merged = (messages.map { incoming[$0.id] ?? $0 } + page.filter { !existing.contains($0.id) }).sorted { $0.id < $1.id }
+                if messages != merged { messages = merged }
+            } else {
+                if messages != page { messages = page }
+                let olderFlag = page.count == 100
+                if hasOlder != olderFlag { hasOlder = olderFlag }
+            }
+            loadedConversation = cid
+            cacheHistory(cid)
+        } catch { if selection == cid && generation == messageGeneration { self.error = error.localizedDescription } }
+    }
+
+    /// Selection invalidates in-flight reads; each chat keeps its loaded older page.
+    func activateConversation(_ cid: String?) {
+        if let old = loadedConversation { cacheHistory(old) }
+        messageGeneration += 1; loadingMessages = false
+        if let cid, let cached = historyCache.get(cid) {
+            messages = cached.messages; hasOlder = cached.hasOlder; loadedConversation = cid
+        } else { messages = []; hasOlder = false; loadedConversation = nil }
+    }
+
+    func refreshTurns() async {
+        let generation = imageGeneration
+        guard connected && asyncTurnsAvailable && turnPollingGeneration != generation else { return }
+        turnPollingGeneration = generation
+        defer { if turnPollingGeneration == generation { turnPollingGeneration = nil } }
+        let pending = turnsByConversation.values.flatMap { $0.values }.filter { $0.active }
+            .sorted { ($0.conversation_id, $0.turn_id) < ($1.conversation_id, $1.turn_id) }
+        guard !pending.isEmpty else { return }
+        let offset = turnPollingOffset % pending.count
+        let batch = (0..<min(4, pending.count)).map { pending[(offset + $0) % pending.count] }
+        turnPollingOffset = (offset + batch.count) % pending.count
+        // Four independent reads at most, each bounded to two seconds. A lost
+        // status endpoint never blocks history, activities, or other chats.
+        await withTaskGroup(of: Void.self) { group in
+            for turn in batch {
+                group.addTask { @MainActor in
+                    do {
+                        let value: ReceptionTurn = try await self.request(Self.conversationPath(turn.conversation_id) + "/turns/" + turn.turn_id, timeout: 2)
+                        guard !Task.isCancelled, self.connected, generation == self.imageGeneration else { return }
+                        guard value.conversation_id == turn.conversation_id, value.turn_id == turn.turn_id,
+                              value.client_message_id == turn.client_message_id else {
+                            self.submissionErrors[turn.conversation_id] = "接待回合归属校验失败，请核对原消息状态。"
+                            return
+                        }
+                        self.remember(value)
+                        if value.status != "accepted" { self.acceptedTurnRetries[value.turn_id] = nil }
+                        self.submissionErrors[value.conversation_id] = nil
+                    } catch {
+                        guard !Task.isCancelled, self.connected, generation == self.imageGeneration else { return }
+                        self.submissionErrors[turn.conversation_id] = "消息已保存，接待状态暂时无法同步；请查询状态，不要作为新消息重发。"
+                    }
+                }
+            }
+        }
+    }
+
+    func cancelTask(_ job: EngineeringTask) async {
+        guard job.can_cancel, !cancellingTasks.contains(job.job_id) else { return }
+        cancellingTasks.insert(job.job_id)
+        let generation = imageGeneration
+        defer { if generation == imageGeneration { cancellingTasks.remove(job.job_id) } }
+        let key = cancelRequestIDs[job.job_id] ?? UUID().uuidString
+        cancelRequestIDs[job.job_id] = key
+        do {
+            let changed: EngineeringTask = try await request(Self.conversationPath(job.conversation_id) + "/tasks/" + job.job_id + "/cancel", method: "POST",
+                body: JSONEncoder().encode(["request_id": key]))
+            guard generation == imageGeneration else { return }
+            guard changed.conversation_id == job.conversation_id, changed.job_id == job.job_id else { throw APIError(message: "任务归属校验失败") }
+            remember(changed)
+            submissionErrors[job.conversation_id] = nil
+            if selection == job.conversation_id { await loadMessages(job.conversation_id, quietly: true) }
+        } catch { if generation == imageGeneration { submissionErrors[job.conversation_id] = "取消尚未确认；任务可能已开始，请刷新状态。" } }
+    }
+
+    func loadTaskDetails(_ job: EngineeringTask) async {
+        guard !loadingTaskDetails.contains(job.job_id) else { return }
+        loadingTaskDetails.insert(job.job_id)
+        let generation = imageGeneration
+        defer { if generation == imageGeneration { loadingTaskDetails.remove(job.job_id) } }
+        do {
+            for attempt in 0..<2 {
+                let result: EngineeringTask = try await request(Self.conversationPath(job.conversation_id) + "/tasks/" + job.job_id)
+                guard generation == imageGeneration else { return }
+                guard result.conversation_id == job.conversation_id, result.job_id == job.job_id else { throw APIError(message: "任务归属校验失败") }
+                let current = remember(result)
+                if current.updated_at > result.updated_at {
+                    // History may have advanced while an expanded detail was
+                    // loading. One bounded follow-up retrieves that newer state.
+                    if attempt == 0 { continue }
+                    taskDetailErrors[job.job_id] = "任务状态已更新，公开进度尚在同步，可以重试查询。"
+                } else { taskDetailErrors[job.job_id] = nil }
+                return
+            }
+        } catch { if generation == imageGeneration { taskDetailErrors[job.job_id] = "执行进度暂时无法同步，可以重试查询。" } }
+    }
+
+    func retryAcceptedTurn(_ turn: ReceptionTurn) async {
+        guard let retry = acceptedTurnRetries[turn.turn_id], retry.conversationID == turn.conversation_id,
+              !retryingTurns.contains(turn.turn_id) else { return }
+        retryingTurns.insert(turn.turn_id)
+        let generation = imageGeneration
+        defer { if generation == imageGeneration { retryingTurns.remove(turn.turn_id) } }
+        do {
+            let (data, http) = try await response(Self.conversationPath(retry.conversationID) + "/turns", method: "POST", body: retry.body)
+            let value = try JSONDecoder().decode(ReceptionTurn.self, from: data)
+            guard generation == imageGeneration else { return }
+            guard ((200..<300).contains(http.statusCode) || http.statusCode == 429), value.conversation_id == retry.conversationID,
+                  value.turn_id == turn.turn_id, value.client_message_id == turn.client_message_id else { throw APIError(message: "回合归属校验失败") }
+            remember(value)
+            if (200..<300).contains(http.statusCode) || value.status != "accepted" { acceptedTurnRetries[value.turn_id] = nil }
+            submissionErrors[retry.conversationID] = nil
+            await refresh()
+        } catch { if generation == imageGeneration { submissionErrors[retry.conversationID] = "消息仍已保存，本次继续排队尚未确认。请按原编号查询或重试。" } }
+    }
+
+    @discardableResult
+    func createConversation(draft: String = "", movingImagesFrom source: String? = nil) async -> String? {
+        guard !creating else { return nil }
+        if let source, importingImages[source] != nil { return nil }
+        creating = true; defer { creating = false }
+        let originatingSelection = selection
+        let generation = connectionGeneration
+        do {
+            let item: Conversation = try await request("/conversations", method: "POST", body: Data("{}".utf8))
+            guard generation == connectionGeneration, !Task.isCancelled else { return nil }
+            drafts[item.id] = draft
+            if let source { imageDrafts[item.id] = imageDrafts.removeValue(forKey: source) ?? [] }
+            conversations.insert(item, at: 0)
+            if selection == originatingSelection { selection = item.id }
+            return item.id
+        } catch { self.error = error.localizedDescription; return nil }
+    }
+
+    func send(_ text: String, cid: String) async -> Bool {
+        do {
+            _ = try await submitMessage(text, cid: cid)
+            return true
+        } catch { return false }
+    }
+
+    func submitMessage(_ text: String, cid: String) async throws -> ChatMessage? {
+        guard !isSending(cid), importingImages[cid] == nil else {
+            throw APIError(message: "本轮消息仍在提交，请稍后再试。")
+        }
+        sendingConversations.insert(cid); sending = true; sendingConversation = cid
+        let generation = imageGeneration
+        let imageIDs = Set((imageDrafts[cid] ?? []).map(\.id))
+        defer {
+            if generation == imageGeneration {
+                sendingConversations.remove(cid); sending = !sendingConversations.isEmpty
+                sendingConversation = sendingConversations.sorted().first
+            }
+        }
+        do {
+            let hasImages = !imageIDs.isEmpty
+            let conversation = conversations.first { $0.id == cid } ?? (cachedSelection?.id == cid ? cachedSelection : nil)
+            let routesAgents = desktopAgentRoutingAvailable && conversation?.platform == "desktop"
+            let localFollowup = supportsFeishuLocalFollowup(conversation)
+            var reply: ChatMessage?
+            var useAsyncTurns = asyncTurnsAvailable && !localFollowup
+            var body = try JSONEncoder().encode(["text": text])
+            var parts: [[String: String]] = text.isEmpty ? [] : [["type": "text", "text": text]]
+            if hasImages {
+                guard imageAttachmentsAvailable else { throw APIError(message: "当前模式尚未启用图片，请移除图片后发送文字。") }
+                guard await uploadImages(for: cid) else { throw APIError(message: "部分图片上传失败。请重试或移除后再发送。") }
+                let attachments = (imageDrafts[cid] ?? []).compactMap(\.attachment)
+                guard !attachments.isEmpty, attachments.count == imageDrafts[cid]?.count else { throw APIError(message: "图片尚未准备好，请重试。") }
+                parts += attachments.map { ["type": "image", "attachment_id": $0.attachment_id] }
+            }
+            if hasImages || useAsyncTurns || acceptsImages(in: cid) || routesAgents || localFollowup || pendingMessages[cid] != nil {
+                let fingerprint = try JSONSerialization.data(withJSONObject: [
+                    "text": text, "parts": parts, "local_followup": localFollowup
+                ], options: .sortedKeys)
+                if let previous = pendingMessages[cid], previous.fingerprint == fingerprint {
+                    body = previous.body
+                    useAsyncTurns = previous.usesAsyncTurns
+                } else {
+                    let key = UUID().uuidString
+                    var payload: [String: Any] = ["client_message_id": key]
+                    if localFollowup { payload["local_followup"] = true }
+                    else if hasImages || !routesAgents { payload["parts"] = parts }
+                    if !useAsyncTurns { payload["text"] = text }
+                    body = try JSONSerialization.data(withJSONObject: payload)
+                    pendingMessages[cid] = PendingMessage(fingerprint: fingerprint, key: key, body: body, usesAsyncTurns: useAsyncTurns)
+                }
+            }
+            if useAsyncTurns {
+                let (data, http) = try await response(Self.conversationPath(cid) + "/turns", method: "POST", body: body)
+                let receipt = try? JSONDecoder().decode(ReceptionTurn.self, from: data)
+                let accepted = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["accepted"] as? Bool == true
+                guard (200..<300).contains(http.statusCode) || (http.statusCode == 429 && accepted),
+                      let receipt, receipt.conversation_id == cid,
+                      receipt.client_message_id == pendingMessages[cid]?.key else {
+                    throw APIError(message: http.statusCode == 409 ? "消息编号与内容冲突，未覆盖原消息。请核对原会话记录。" : "接收状态暂未确认；已保留草稿，再次发送会使用同一消息编号。")
+                }
+                guard generation == imageGeneration else { throw CancellationError() }
+                remember(receipt)
+                if http.statusCode == 429 {
+                    acceptedTurnRetries[receipt.turn_id] = AcceptedTurnRetry(conversationID: cid, turnID: receipt.turn_id, body: body)
+                }
+            } else {
+                let path = Self.conversationPath(cid) + "/messages"
+                let saved: MessageReceipt = try await request(path, method: "POST", body: body,
+                                                              timeout: localFollowup ? 10 : nil)
+                guard saved.saved else { throw APIError(message: "消息尚未保存，请重试。") }
+                reply = saved.reply
+            }
+            guard generation == imageGeneration else { throw CancellationError() }
+            imageDrafts[cid]?.removeAll { imageIDs.contains($0.id) }
+            pendingMessages.removeValue(forKey: cid)
+            if drafts[cid] == text { drafts[cid] = "" }
+            submissionErrors[cid] = nil
+            if localFollowup {
+                if selection == cid { await loadMessages(cid, quietly: true) }
+            } else {
+                await refresh()
+            }
+            return reply
+        } catch {
+            guard generation == imageGeneration else { throw CancellationError() }
+            if !Task.isCancelled {
+                submissionErrors[cid] = error.localizedDescription
+                await refresh()
+            }
+            throw error
+        }
+    }
+
+    func stopExternal() async {
+        guard !controlling else { return }
+        controlling = true; defer { controlling = false }
+        do {
+            let identities = (bridge.external ?? []).map { ["pid": $0.pid, "fingerprint": $0.fingerprint] as [String: Any] }
+            bridge = try await request("/bridge/stop-external", method: "POST", body: JSONSerialization.data(withJSONObject: ["processes": identities]))
+            error = nil
+            for _ in 0..<12 {
+                if !bridge.hasExternal { break }
+                try await Task.sleep(nanoseconds: 500_000_000)
+                bridge = try await request("/bridge")
+            }
+            if bridge.hasExternal { error = "停止请求已发送，进程尚未退出。请稍后刷新或在原终端检查。" }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func restartBridge() async {
+        controlling = true; defer { controlling = false }
+        do { bridge = try await request("/bridge/restart", method: "POST"); bridgeError = nil; error = nil }
+        catch { self.error = error.localizedDescription }
+    }
+
+    func controlBridge() async {
+        controlling = true; defer { controlling = false }
+        do { bridge = try await request("/bridge/\(bridge.running ? "stop" : "start")", method: "POST"); error = nil }
+        catch { self.error = error.localizedDescription }
+    }
+}
+
+extension DesktopModel {
+    func refreshImageCapabilities() async {
+        let generation = imageGeneration
+        capabilitiesLoaded = true
+        do {
+            let capabilities: AttachmentCapabilities = try await request("/capabilities")
+            guard connected && generation == imageGeneration else { return }
+            imageAttachmentsAvailable = capabilities.features.contains("image_attachments")
+            archiveAvailable = capabilities.features.contains("attachment_archives")
+            pagedHistoryAvailable = capabilities.history_contract == "paged-v1" || capabilities.features.contains("paged_history")
+            pagedConversationListAvailable = pagedHistoryAvailable && capabilities.features.contains("document_comment_history")
+            recoveryAvailable = capabilities.features.contains("operator_recovery")
+            memoryRetryAvailable = capabilities.features.contains("memory_retry")
+            asyncTurnsAvailable = capabilities.features.contains("async_turns")
+            multipleActivitiesAvailable = capabilities.features.contains("multiple_activities")
+            desktopAgentRoutingAvailable = capabilities.features.contains("desktop_agent_routing")
+            feishuLocalFollowupsAvailable = capabilities.features.contains("feishu_local_followups")
+            documentWatchAvailable = capabilities.features.contains("document_watch")
+            if desktopAgentRoutingAvailable { try? await loadDesktopAgents() }
+        } catch {
+            guard connected && generation == imageGeneration else { return }
+            recoveryAvailable = false; memoryRetryAvailable = false
+            archiveAvailable = false; pagedHistoryAvailable = false; pagedConversationListAvailable = false
+            imageAttachmentsAvailable = false; asyncTurnsAvailable = false; multipleActivitiesAvailable = false
+            feishuLocalFollowupsAvailable = false
+            capabilitiesLoaded = false
+        }
+    }
+
+    func loadDesktopAgents() async throws {
+        let generation = connectionGeneration
+        let settings: DesktopAgentSettings = try await request("/desktop-agents")
+        guard connected && generation == connectionGeneration else { return }
+        if settings.revision >= (desktopAgents?.revision ?? 0) { desktopAgents = settings }
+    }
+
+    var deepSeekService: DesktopServiceStatus? { bridge.services?.first { $0.id == "loop" } }
+
+    func loadDeepSeekSettings() async throws {
+        let generation = connectionGeneration
+        try await loadDesktopAgents()
+        guard connected, generation == connectionGeneration else { return }
+        let status: BridgeStatus = try await request("/bridge")
+        guard connected, generation == connectionGeneration else { return }
+        bridge = status
+    }
+
+    func saveDeepSeekKey(_ value: String) async throws {
+        let generation = connectionGeneration
+        let receipt: Saved = try await request("/desktop-agents/deepseek-key", method: "PUT",
+                                               body: JSONEncoder().encode(["key": value]))
+        guard connected, generation == connectionGeneration else { throw APIError(message: "连接已切换，请核对当前配置。") }
+        guard receipt.saved else { throw APIError(message: "未收到密钥保存回执。") }
+    }
+
+    func saveDesktopAgents(_ draft: DesktopAgentSettings) async throws -> DesktopAgentSettings {
+        let generation = connectionGeneration
+        let settings: DesktopAgentSettings = try await request("/desktop-agents", method: "PUT", body: JSONEncoder().encode(draft))
+        guard connected && generation == connectionGeneration else { throw APIError(message: "连接已切换，请重新载入设置。") }
+        if settings.revision >= (desktopAgents?.revision ?? 0) { desktopAgents = settings }
+        return settings
+    }
+
+    func acceptsImages(in cid: String) -> Bool {
+        guard imageAttachmentsAvailable else { return false }
+        guard desktopAgentRoutingAvailable, cid != "new" else { return true }
+        return conversations.first(where: { $0.id == cid })?.platform == "desktop" ||
+            (cachedSelection?.id == cid && cachedSelection?.platform == "desktop")
+    }
+
+    func addImageData(_ data: Data, filename: String, to key: String, clipboard: Bool = false) {
+        guard connected, acceptsImages(in: key) else { error = "此会话暂不支持从本机发送图片。"; return }
+        guard !isSending(key) && !creating else { error = "请等待当前消息发送完毕后再添加图片。"; return }
+        do {
+            let images = imageDrafts[key] ?? []
+            guard images.count < ImageInputLimits.count else { throw APIError(message: "一条消息最多添加 4 张图片。") }
+            let image = try ImageInputLimits.prepare(data, filename: filename, clipboard: clipboard)
+            guard images.reduce(0, { $0 + $1.data.count }) + image.data.count <= ImageInputLimits.totalBytes else {
+                throw APIError(message: "一条消息的图片总大小不能超过 20 MiB。")
+            }
+            imageDrafts[key, default: []].append(image)
+            if key != "new" { startImageUpload(image.id, for: key) }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func addImageFile(_ url: URL, to key: String) {
+        guard connected, acceptsImages(in: key) else { error = "此会话暂不支持从本机发送图片。"; return }
+        guard !isSending(key) && !creating else { error = "请等待当前消息发送完毕后再添加图片。"; return }
+        guard (imageDrafts[key] ?? []).count < ImageInputLimits.count else { error = "一条消息最多添加 4 张图片。"; return }
+        guard url.isFileURL else { error = "请添加本地图片文件，暂不支持图片链接。"; return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            guard values.isRegularFile == true, let size = values.fileSize, size <= ImageInputLimits.fileBytes else {
+                throw APIError(message: "请选择不超过 10 MiB 的图片文件。")
+            }
+            addImageData(try Data(contentsOf: url), filename: url.lastPathComponent, to: key)
+        } catch { self.error = "无法读取这张图片，请重新选择本地文件。" }
+    }
+
+    func removeImage(_ id: UUID, from key: String) {
+        guard !isSending(key) else { return }
+        uploadTasks.removeValue(forKey: id)?.cancel()
+        imageDrafts[key]?.removeAll { $0.id == id }
+    }
+
+    func retryImage(_ id: UUID, for key: String) {
+        guard !isSending(key), key != "new" else { return }
+        startImageUpload(id, for: key)
+    }
+
+    @discardableResult
+    private func startImageUpload(_ id: UUID, for key: String) -> Task<Void, Never>? {
+        if let task = uploadTasks[id] { return task }
+        guard let image = imageDrafts[key]?.first(where: { $0.id == id }), image.attachment == nil else { return nil }
+        let generation = imageGeneration
+        changeImage(id, in: key) { $0.state = .uploading(0) }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { if generation == self.imageGeneration { self.uploadTasks.removeValue(forKey: id) } }
+            do {
+                let metadata = try await self.uploadImage(image, cid: key) { [weak self] fraction in
+                    Task { @MainActor in
+                        guard let self, generation == self.imageGeneration else { return }
+                        self.changeImage(id, in: key) { draft in
+                            if case .uploading = draft.state { draft.state = .uploading(min(1, max(0, fraction))) }
+                        }
+                    }
+                }
+                guard !Task.isCancelled, generation == self.imageGeneration else { return }
+                self.changeImage(id, in: key) { $0.attachment = metadata; $0.state = .ready }
+            } catch {
+                guard !Task.isCancelled, generation == self.imageGeneration else { return }
+                self.changeImage(id, in: key) { $0.state = .failed(error.localizedDescription) }
+            }
+        }
+        uploadTasks[id] = task
+        return task
+    }
+
+    private func changeImage(_ id: UUID, in key: String, _ change: (inout DraftImage) -> Void) {
+        guard let index = imageDrafts[key]?.firstIndex(where: { $0.id == id }) else { return }
+        change(&imageDrafts[key]![index])
+    }
+
+    private func uploadImages(for cid: String) async -> Bool {
+        for image in imageDrafts[cid] ?? [] {
+            if let task = startImageUpload(image.id, for: cid) { await task.value }
+        }
+        return (imageDrafts[cid] ?? []).allSatisfy { $0.attachment?.available == true }
+    }
+
+    static func imagePath(cid: String, aid: String? = nil, original: Bool = false) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        let conversation = cid.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        let base = "/conversations/\(conversation)/attachments"
+        guard let aid else { return base }
+        return base + "/" + (aid.addingPercentEncoding(withAllowedCharacters: allowed) ?? "") + "?mode=" + (original ? "original" : "preview")
+    }
+
+    private func imageRequest(_ path: String, method: String = "GET") throws -> URLRequest {
+        guard connected, let url = URL(string: "http://127.0.0.1:\(activePort)\(path)") else {
+            throw AttachmentLoadError(message: "请先连接本地服务。", retryable: true)
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
+        request.httpMethod = method
+        request.setValue(token, forHTTPHeaderField: "X-Desktop-Token")
+        return request
+    }
+
+    func documentData(cid: String, aid: String) async throws -> Data {
+        let request = try imageRequest(Self.imagePath(cid: cid, aid: aid, original: true), method: "GET")
+        let (data, response) = try await imageTransport.data(for: request, delegate: ImageRequestDelegate())
+        _ = try checkImageResponse(response)
+        guard data.count <= 10 * 1024 * 1024 else { throw APIError(message: "文件超过下载大小限制。") }
+        return data
+    }
+
+    private func checkImageResponse(_ response: URLResponse) throws -> HTTPURLResponse {
+        guard let http = response as? HTTPURLResponse else { throw AttachmentLoadError(message: "图片服务响应无效。", retryable: true) }
+        guard (200..<300).contains(http.statusCode) else {
+            let message: String
+            let retryable: Bool
+            switch http.statusCode {
+            case 401: message = "连接已失效，请重新连接。"; retryable = true
+            case 403: message = "无权访问这张图片。"; retryable = false
+            case 404, 410: message = "图片已失效或已移除。"; retryable = false
+            case 413: message = "图片过大，请先缩小后重试。"; retryable = false
+            case 400, 415, 422: message = "图片不符合要求，请转换为静态 JPEG、PNG 或 WebP。"; retryable = false
+            case 409: message = "图片标识冲突，请移除后重新添加。"; retryable = false
+            default: message = "图片服务暂不可用，请重试。"; retryable = true
+            }
+            throw AttachmentLoadError(message: message, retryable: retryable)
+        }
+        return http
+    }
+
+    private func uploadImage(_ image: DraftImage, cid: String, progress: @escaping @Sendable (Double) -> Void) async throws -> ImageAttachment {
+        let boundary = "SAM-" + UUID().uuidString
+        var request = try imageRequest(Self.imagePath(cid: cid), method: "POST")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        let suffix = image.mimeType == "image/jpeg" ? "jpg" : image.mimeType == "image/webp" ? "webp" : "png"
+        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"upload_key\"\r\n\r\n\(image.id.uuidString)\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"image.\(suffix)\"\r\nContent-Type: \(image.mimeType)\r\n\r\n".utf8)
+        body.append(image.data); body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        let (data, response) = try await imageTransport.upload(for: request, from: body, delegate: ImageRequestDelegate(progress: progress))
+        _ = try checkImageResponse(response)
+        let metadata = try JSONDecoder().decode(ImageAttachment.self, from: data)
+        guard metadata.available, !metadata.attachment_id.isEmpty else { throw AttachmentLoadError(message: "图片尚未准备好，请重试。", retryable: true) }
+        return metadata
+    }
+
+    func imageData(_ attachment: ImageAttachment, cid: String, original: Bool = false) async throws -> Data {
+        guard attachment.available else { throw AttachmentLoadError(message: "图片已失效或无法使用。", retryable: false) }
+        let request = try imageRequest(Self.imagePath(cid: cid, aid: attachment.attachment_id, original: original))
+        let (data, response) = try await imageTransport.data(for: request, delegate: ImageRequestDelegate())
+        let http = try checkImageResponse(response)
+        guard ["image/jpeg", "image/png", "image/webp"].contains(http.mimeType ?? ""), data.count <= ImageInputLimits.fileBytes else {
+            throw AttachmentLoadError(message: "图片响应格式无效。", retryable: false)
+        }
+        return data
+    }
+}

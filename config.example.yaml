@@ -1,0 +1,127 @@
+# ============================================================
+# IM Bridge Configuration - Example Template
+# ============================================================
+# Copy this file to config.yaml and fill in your credentials.
+#   cp config.example.yaml config.yaml
+# ============================================================
+
+dingtalk:
+  enabled: true
+  unified_app_id: ""          # optional DWS credential lookup at startup, memory only
+  mode: "stream"               # enterprise bot; "dws" keeps the legacy personal-account receiver
+  dws_path: "dws"             # path to dws CLI binary
+  profile: ""                 # optional: DWS profile for multi-org (corpId:userId)
+  # Set DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET in the service environment.
+  # Stream mode requires app credentials; the secret need not be stored here.
+  app_key: ""                 # your-dingtalk-app-key (from developer console)
+  app_secret: ""              # your-dingtalk-app-secret
+  robot_code: ""               # your-dingtalk-robot-code (usually same as app_key)
+  stream:
+    topic: "/v1.0/im/bot/messages/get"
+  # Group chat allow-list: only process messages from these groups when allow_group_only is true
+  allow_group_only: false
+  allowed_groups:
+    - conversation_id: "cidxxxxxxxxxxxxxx=="
+      name: "工作群名称"
+  # Only reply to group messages that @mention us
+  only_reply_when_mentioned: false
+  # Webhook robot (optional): send replies as a custom group robot
+  webhook_token: ""              # access_token from robot webhook URL
+  webhook_conversation_id: ""    # async engineering: explicitly bind this robot to the original group
+  webhook_robot_name: ""         # robot display name for @mention detection
+  mention_keywords: []           # additional keywords to match for @mention (e.g. your name)
+
+  # Optional independent user-account replies alongside Stream. Empty keeps existing behavior.
+  personal_reply_rules: []
+  # - conversation_id: "cid-example"
+  #   name: "Example group"
+  #   profile: "corp-id:user-id"
+  #   user_id: "user-id"
+  #   user_name: "Account owner"
+  #   open_dingtalk_id: "verified-owner-open-id"
+
+feishu:
+  enabled: true
+  mode: "cli"                  # "cli" (recommended, lark-cli) or "sdk" (legacy, lark-oapi)
+  cli_path: "lark-cli"        # path to lark-cli binary
+  profile: ""                 # optional: lark-cli profile
+  # SDK mode only (needed when mode=sdk)
+  app_id: "cli_your-feishu-app-id"
+  app_secret: "your-feishu-app-secret"
+  websocket:
+    enabled: true
+  events:
+    - "im.message.receive_v1"
+  # Group chat allow-list: only process messages from these groups when allow_group_only is true
+  allow_group_only: false
+  allowed_groups:
+    - chat_id: "oc_xxxxxxxxxxxxxxxxxx"
+      name: "工作群名称"
+  # Only reply to group messages that @mention us
+  only_reply_when_mentioned: false
+
+codex:
+  mode: "cli"
+  cli:
+    command: "codex"
+    args: []
+    working_dir: ""
+    timeout: 300
+    env: {}
+  api:
+    base_url: ""
+    api_key: ""
+    endpoint: "/v1/chat/completions"
+
+agent:
+  type: "codex"
+  # For cloud deployment: type: "http" or "opencode"
+  http:
+    name: "open-code-agent"
+    base_url: ""
+    endpoint: "/v1/chat/completions"
+    api_key: ""
+    model: ""
+    timeout: 300
+    request_format: "openai"
+    include_file_contents: true
+    extra_params: {}
+
+server:
+  host: "127.0.0.1"
+  port: 8790
+  file_storage: "./data/files"
+  max_file_size_mb: 30
+  # IM 长回复：超过字符阈值或 UTF-8 字节预算时发送简介 + Markdown 附件
+  long_reply_threshold: 2000
+  reply_chunk_bytes: 3000
+
+api:
+  enabled: true
+  host: "127.0.0.1"
+  port: 8791
+  api_key: ""
+
+contacts:
+  dingtalk:
+    # - alias: "leader"
+    #   name: "张三"
+    #   user_id: "manager123"
+  feishu:
+    # - alias: "leader"
+    #   name: "张三"
+    #   open_id: "ou_xxxxxxxxxxxxx"
+  feishu_groups:
+    # - alias: "team-group"
+    #   name: "技术团队群"
+    #   chat_id: "oc_xxxxxxxxxxxxx"
+  dingtalk_groups:
+    # - alias: "team-group"
+    #   name: "技术团队群"
+    #   open_conversation_id: "cid_xxxxxxxxxxxxx"
+
+logging:
+  level: "info"
+  file: "./logs/im-bridge.log"
+  max_size_mb: 10
+  backup_count: 5

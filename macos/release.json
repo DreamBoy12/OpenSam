@@ -1,0 +1,5 @@
+{
+  "version": "1.16.0",
+  "build": "29",
+  "api_contract": "sam-agent-v1"
+}
