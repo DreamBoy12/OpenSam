@@ -1,105 +1,100 @@
-# OpenSam（CyberSAM 开源版）
+# OpenSam
 
-**OpenSam** 是 **CyberSAM** 的阶段性开源版本，聚焦于**“在一个工作空间内，让多个 Agent 与工具协同工作”**的核心运行方式。
+OpenSam 是 CyberSAM 的开源版本，把 macOS 桌面聊天和飞书、钉钉、微信消息接到同一个本地工作区。你可以让内置的 Sam 帮你整理需求，也可以直接点名本机 Codex 或已配置的 HTTP Agent。Python 后端负责收发消息、分派任务和保存会话，桌面客户端使用 SwiftUI。
 
-本仓库包含 Python 后端控制服务（`im_bridge/`）与原生 macOS SwiftUI 客户端（`macos/`），提供多 Agent 配置与路由、DeepSeek 接待与任务分发、工程交接队列、多项目会话续接、图片/文件附件上下文，以及可选的飞书、钉钉、微信接入能力。
+[GitHub 仓库](https://github.com/DreamBoy12/OpenSam) · [Gitee 仓库](https://gitee.com/dreamboy0909/OpenSam) · [Apache-2.0 许可证](LICENSE)
 
-> **开源范围说明**
-> - **已开源**：单工作空间多 Agent 协同架构、DeepSeek 接待循环、`@` 点名与按职责路由、回复署名、持久化任务队列与会话续接、附件解析与图片上下文、IM 渠道接入框架（飞书 / 钉钉 / 微信）、基础静态版 macOS 客户端。
-> - **未包含**：语音听写、回复朗读、语音通话、AI 球（WebGL Orb）、表情系统与动态背景动画。客户端状态均以简洁的静态图标与状态徽章展示。
+## 在一次对话里能做什么
 
----
+| 场景 | 用法 |
+| --- | --- |
+| 找合适的 Agent | 直接提问，由内置的 DeepSeek 接待、追问或分派。输入 `@codex 帮我列一份发布前检查清单` 可以指定执行者。回复末尾会标明参与处理的 Agent。 |
+| 在一个窗口处理多个任务 | 用 `/task new 示例项目 / 发布准备` 建立任务，`/task list` 查看任务编号，再用 `/task use 编号` 切回。会话保存在本地 SQLite 中，支持续接的执行端可以沿用原来的对话。 |
+| 带着材料提问 | 桌面可以选择、粘贴或拖入 JPEG、PNG、WebP 图片。CSV 等普通文件可以通过后端会话附件接口提交，解析出的内容可随问题交给模型。 |
+| 从聊天工具接入 | 飞书支持机器人消息和授权文档的评论，钉钉支持企业机器人 Stream 或 DWS，个人微信可在桌面扫码配对本人账号。每个渠道单独配置。 |
 
-## 重要：凭据与独立授权
-
-本仓库**不包含任何 API Key、App Secret、OAuth Token 或个人配置**。运行前，请先阅读 **[平台独立授权与凭据说明](docs/AUTHORIZATION.md)**，使用你自己的账号在 DeepSeek、Codex/HTTP Agent 以及需要开启的 IM 平台（飞书 / 钉钉 / 微信）单独完成应用创建与授权。
-
----
-
-## 核心协同能力
-
-1. **多 Agent 统一配置与路由**（`im_bridge/desktop_agents.py`、`im_bridge/task_routing.py`）
-   - 在同一工作空间内登记多个 Agent（本机 Codex CLI、HTTP/OpenCode Agent、内置 DeepSeek Loop），各自声明名称、`@alias` 与职责描述。
-   - 支持输入框 `@` 候选点名指定执行者；未点名时由 DeepSeek 接待层先追问澄清、整理需求，再按职责分发给合适的 Agent，并在回复末尾标注实际参与的 Agent 与会话来源。
-2. **持久化工程交接与会话续接**（`im_bridge/engineering_*.py`、`im_bridge/session_registry.py`）
-   - 基于 SQLite 维护多项目会话、任务队列、执行状态与投递回执，支持同会话上下文续接与任务取消。
-3. **工作区边界控制**（`im_bridge/workspace_access.py`、`docs/workspace_policy.example.yaml`）
-   - 通过本机 `docs/workspace_policy.yaml` 显式声明允许 Agent 读取的项目目录与权限边界。
-4. **图文与文件上下文**（`im_bridge/attachment_store.py`、`im_bridge/file_parser.py`）
-   - 支持本地拖入/粘贴图片以及离线解析常见文档附件进入协同上下文。
-5. **可选 IM 渠道接入**（`im_bridge/feishu_bot.py`、`im_bridge/dingtalk_bot.py`、`im_bridge/weixin_bot.py`）
-   - 可将飞书、钉钉、微信或飞书云文档评论接入同一工作空间的 Agent 协同流程。
-
----
+飞书云文档知识库和每日工作汇报由独立流程维护。桌面语音、动态形象、Gemini 网页接入、按入口配置 Agent 和型号，以及可选的 Deep Agents 接待模式属于 CyberSAM 完整版。
 
 ## 快速开始
 
 ### 1. 准备 Python 环境
 
-需要 Python 3.11+（推荐 3.13）。
+以下命令使用 Python 3.13。桌面和接收服务要求 Python 实际加载的 SQLite 至少为 3.51.3，并启用线程安全支持。
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -r im_bridge/requirements.txt -r im_bridge/requirements-files.txt
+git clone https://github.com/DreamBoy12/OpenSam.git
+cd OpenSam
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r im_bridge/requirements.txt -r im_bridge/requirements-files.txt
+.venv/bin/python -c 'from im_bridge.sqlite_runtime import require_safe_sqlite; require_safe_sqlite()'
 ```
 
-### 2. 创建本机配置文件
+最后一条命令成功时没有输出。如果提示 SQLite 版本过低，请用链接到新版 SQLite 的 Python 重新创建虚拟环境。可以运行 `.venv/bin/python -c 'import sqlite3; print(sqlite3.sqlite_version)'` 查看当前解释器加载的版本。
 
-复制示例配置并按 [平台独立授权与凭据说明](docs/AUTHORIZATION.md) 填入你自己的设置（真实配置已被 `.gitignore` 忽略，不会被提交）：
+### 2. 在本机验证服务
+
+将下面的最小配置保存为仓库根目录的 `config.yaml`。它启用本地会话，关闭飞书和钉钉接收器。首次检查只访问本机，无需模型密钥或 IM 账号。
+
+```yaml
+agent:
+  type: codex
+  loop_enabled: true
+session:
+  enabled: true
+dingtalk:
+  enabled: false
+feishu:
+  enabled: false
+api:
+  enabled: true
+  host: 127.0.0.1
+  port: 8793
+```
+
+在仓库根目录启动 API，在另一个终端检查状态。
 
 ```bash
-# CyberSAM 多 Agent 桌面 + IM 协同配置
-cp cybersam.example.yaml config.yaml
-
-# 可选：声明允许 Agent 读取的本地工作区目录
-cp docs/workspace_policy.example.yaml docs/workspace_policy.yaml
+.venv/bin/python -m im_bridge --config config.yaml --api-only
 ```
-
-### 3. 启动后端服务
-
-**方式 A：直接启动 IM Bridge**
 
 ```bash
-.venv/bin/python -m im_bridge --config config.yaml
+curl -fsS http://127.0.0.1:8793/api/health
 ```
 
-**方式 B：构建并运行 CyberSAM macOS 原生客户端（macOS 13+，需 Xcode / Swift 5.9+）**
+出现 `{"status":"ok","services":{"dingtalk":false,"feishu":false}}` 表示本地 API 已就绪。按 `Ctrl+C` 结束检查。
+
+### 3. 在 macOS 开始聊天
+
+客户端需要 macOS 13 或以上，以及含 Swift 5.9 或以上版本的工具链。在仓库根目录构建并打开应用。应用在 Finder 中显示为 **CyberSAM**。
 
 ```bash
 bash macos/build-cybersam.sh
 open macos/dist/CyberSAM.app
 ```
 
-首次打开客户端后，在「设置 → DeepSeek API」填写你的 DeepSeek API Key（加密保存在本机钥匙串），在「设置 → Agent」配置本机 Codex 或远程 HTTP Agent 即可开始协同。
+1. 打开「设置 → 连接设置」，确认项目目录为本仓库，Python 为本仓库的 `.venv/bin/python`，配置文件为刚保存的 `config.yaml`，然后点击「连接本地服务」。
+2. 在「设置 → DeepSeek API」填入自己的密钥，点击「保存并检查」。桌面将密钥保存在 macOS 钥匙串，命令行运行后端时也可以用环境变量 `DEEPSEEK_API_KEY`。回到聊天页，发送「帮我把准备发布这件事拆成三个待办」即可体验接待流程。
+3. 想使用 `@codex` 时，先在这台机器上安装 Codex CLI 并完成登录。其他执行端可以在「设置 → Agent」中登记 HTTP 服务地址和别名。
 
----
+## 接入消息平台和项目文件
 
-## 目录结构
+飞书单通道配置可参考 `cybersam.example.yaml`，飞书和钉钉的组合配置可参考 `config.example.yaml`。把需要的段落合并到自己的 `config.yaml`，完成平台授权后，可运行 `.venv/bin/python -m im_bridge --config config.yaml` 启动已启用的接收器。若桌面已通过「服务管理」启动接收器，使用桌面管理同一工作区的进程。[平台授权与凭据](docs/AUTHORIZATION.md) · [飞书与钉钉配置指南](docs/im-bridge/platform-setup.md)
 
-| 目录 / 文件 | 说明 |
-|---|---|
-| `im_bridge/` | Python 后端：多 Agent 路由、DeepSeek 接待循环、工程交接队列、会话管理、附件处理、IM 渠道适配与本机回环控制服务 |
-| `macos/` | SwiftUI macOS 原生客户端（基础静态 UI）及构建脚本 |
-| `tests/` | 后端离线回归测试 |
-| `docs/AUTHORIZATION.md` | 各平台独立授权与凭据说明 |
-| `docs/im-bridge/` | 快速开始、平台配置指南、会话路由、工作区权限与接口说明 |
-| `cybersam.example.yaml` / `config.example.yaml` | 脱敏配置示例（仅含占位值） |
-| `scripts/check_shareable.py` | 提交前防泄漏检查脚本 |
+若要让 Codex 查询项目文件，将 `docs/workspace_policy.example.yaml` 复制为 `docs/workspace_policy.yaml`，按需登记项目和可读目录。真实配置、会话数据库和下载的附件保存在本机。使用在线模型或 HTTP Agent 时，处理该请求所需的消息和附件内容会发往所选服务。[工作区读取策略](docs/im-bridge/workspace-access.md)
 
----
+## 开发与测试
 
-## 运行测试
+Python 后端的消息入口负责启动接收器，任务路由模块负责选择或续接当前任务。桌面界面和连接设置在 SwiftUI 客户端中。[后端入口](im_bridge/main.py) · [任务路由](im_bridge/task_routing.py) · [桌面客户端](macos/Sources/HarnessApp/)
+
+修改接待、派单或会话续接后，可以先运行这三组离线测试。
 
 ```bash
-# 后端测试
-.venv/bin/python -m pytest -q
-
-# macOS 客户端编译验证
-cd macos && swift build
+.venv/bin/python -m pip install pytest
+.venv/bin/python -m pytest -q tests/test_deepseek_loop.py tests/test_loop_intake.py tests/test_session_continuity.py
 ```
 
----
+运行 `.venv/bin/python -m pytest -q` 可检查完整测试集。首次发布在 Python 3.13.12 和 SQLite 3.51.3 上的结果为 492 项通过、5 项跳过、19 项失败。失败集中在三个仍使用完整版 Deep Agents 配置的附件测试类。
 
 ## 许可证
 
-待确认（推荐 Apache-2.0，见 LICENSE）。
+OpenSam 采用 Apache License 2.0。[许可证全文](LICENSE)
