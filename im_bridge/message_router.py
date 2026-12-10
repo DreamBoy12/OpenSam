@@ -92,6 +92,10 @@ class MessageRouter:
         if config.agent.loop_enabled:
             from .desktop_agents import DesktopAgents
             self.agent_routing = DesktopAgents(self.desktop_store, config, lambda: self)
+        self.entry_routes = self.agent_routing
+        if self.entry_routes is None and config.agent.type.lower() == "codex" and config.codex.mode == "cli":
+            from .desktop_agents import DesktopAgents
+            self.entry_routes = DesktopAgents(self.desktop_store, config, lambda: self)
         self._attachment_store = None
         self._attachment_lock = threading.Lock()
         self.reply_runtime = None
@@ -285,6 +289,8 @@ class MessageRouter:
                 sender, name = "assistant", "SAM"
                 if self.agent_routing:
                     reply, sender, name = self._chat_reply(msg, cid, key, target_session_id)
+                elif self.entry_routes and (result := self._legacy_entry_reply(msg, cid, key, target_session_id)) is not None:
+                    reply, sender, name = result
                 else:
                     reply = (self._execute_on_session(msg, target_session_id, msg.text)
                              if target_session_id else self._process_message(msg))
@@ -296,7 +302,52 @@ class MessageRouter:
             raise
         return reply
 
+    def _legacy_entry_reply(self, msg, cid, key, target_session_id):
+        """Keep native session routing until this entry opts into its own rule."""
+        from fastapi import HTTPException
+        from .agent_base import personal_reply_instructions
+        from .desktop_agents import choose_agent
+        from .entry_permissions import entry_for
+
+        routes = self.entry_routes
+        personal = self.personal_reply_rule(msg)
+        entry = "dingtalk_personal" if personal else entry_for(msg)
+        try:
+            with routes.permissions.request(entry, msg.text, routes) as body:
+                if routes.permissions.current() is None and not routes.permissions.choice:
+                    return None
+                if self.session_enabled and not personal and body.startswith("/") and body.split()[0] != "/agent":
+                    result = self._commands.parse_and_execute(body, msg.platform, msg.bot_instance, msg.chat_id,
+                                                              msg.sender_id, msg.reply_to_msg_id)
+                    if result.action != "redirect":
+                        return OutgoingMessage(text=result.text), "assistant", "SAM"
+                    target_session_id, body = result.target_session_id, result.payload
+                item, prompt, explicit = choose_agent(routes.settings(), body)
+                if target_session_id and not explicit:
+                    item = next((a for a in routes.settings().agents if a.id == "codex"), item)
+                routes.permissions.check_model(item.id, item.model)
+                if reason := routes.unavailable(item):
+                    raise HTTPException(409, reason)
+                if msg.msg_type != "text" or msg.local_files or msg.attachment_error:
+                    raise HTTPException(422, "此入口的当前 Agent 仅支持文字消息。")
+                if personal:
+                    text = routes.restricted_answer(item, personal_reply_instructions(personal.user_name) + "\n" + prompt)
+                    reply, sender = OutgoingMessage(text=text), "agent:" + item.id
+                else:
+                    reply, sender = routes.execute(item, msg, cid, key, prompt, target_session_id)
+                routes.permissions.check_model(item.id, item.model)
+                return reply, sender, item.name
+        except HTTPException as error:
+            return OutgoingMessage(text=error.detail, status="failed", user_visible_error=True,
+                                   reply_footer=SAM_FEEDBACK), "assistant", "SAM"
+
     def _chat_reply(self, msg, cid, key, target_session_id=""):
+        from .entry_permissions import entry_for
+        entry = "dingtalk_personal" if self.personal_reply_rule(msg) else entry_for(msg)
+        with self.agent_routing.permissions.using(entry):
+            return self._chat_reply_for_entry(msg, cid, key, target_session_id)
+
+    def _chat_reply_for_entry(self, msg, cid, key, target_session_id):
         from fastapi import HTTPException
         from .attachment_store import AttachmentError
         from .deepseek_provider import LoopError
@@ -308,11 +359,13 @@ class MessageRouter:
         try:
             settings = routes.settings()
             private = not personal and private_entry(routes.config, msg)
-            choice = private_assignment(settings, msg.text) if private else None
-            named = bool(choice.scope) if private else (choose_agent(settings, msg.text)[2] if msg.text.strip() and (
-                not msg.text.lstrip().startswith("/") or msg.text.lstrip().startswith("/agent ")) else False)
+            from .entry_permissions import named_model
+            preflight, _ = named_model(msg.text, routes) if routes.permissions.active_entry else (msg.text, None)
+            choice = private_assignment(settings, preflight) if private else None
+            named = bool(choice.scope) if private else (choose_agent(settings, preflight)[2] if preflight.strip() and (
+                not preflight.lstrip().startswith("/") or preflight.lstrip().startswith("/agent ")) else False)
             if named and not personal and msg.attachment_loader and msg.msg_type != "text":
-                direct = choice.item if private else routes.select_chat(settings, msg.text, cid, msg.sender_id, key)[0]
+                direct = choice.item if private else routes.select_chat(settings, preflight, cid, msg.sender_id, key)[0]
                 if direct.kind != "loop":
                     raise LoopError("此入口的图文消息请选择 SAM，或只发送文字给点名 Agent。")
             parts = msg.attachment_loader(cid) if msg.attachment_loader else msg.parts
@@ -463,7 +516,6 @@ class MessageRouter:
             attachment_catalog=tuple(catalog), attachment_page=lambda before: image_page(
                 self.desktop_store, cid, before, current_key=key), continue_job_id=continue_job_id)
         if engineering_submit_factory is not None:
-            from dataclasses import replace
             context = replace(context, engineering_submit=engineering_submit_factory(context))
         if continue_job_id and context_update_factory is not None:
             from .memory_queue import has_pending

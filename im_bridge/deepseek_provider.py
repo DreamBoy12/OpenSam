@@ -15,7 +15,8 @@ ENDPOINT = "https://api.deepseek.com/chat/completions"
 
 
 class DeepSeekProvider:
-    def __init__(self, store):
+    def __init__(self, store, authorize_model=None):
+        self.authorize_model = authorize_model
         # A separately packaged local entry can use the same Keychain account
         # while keeping its conversations in an isolated database.
         directory = os.environ.get("CYBERSAM_DEEPSEEK_PROFILE") or store.path.parent
@@ -55,6 +56,8 @@ class DeepSeekProvider:
             raise LoopError(f"DeepSeek {model} 返回的数据格式无效，本轮未完成。") from None
 
     def complete(self, model, messages, deadline, **options):
+        if self.authorize_model:
+            self.authorize_model(model)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise LoopError("本轮 DeepSeek 处理超时，请稍后重试。")
@@ -66,6 +69,8 @@ class DeepSeekProvider:
                 timeout=httpx.Timeout(min(90 if model == PRO else 45, remaining), connect=min(5, remaining)))
         except httpx.HTTPError:
             raise LoopError("无法连接 DeepSeek 或等待回复超时，请检查网络后重试。") from None
+        if self.authorize_model:
+            self.authorize_model(model)
         if response.status_code != 200:
             reasons = {401: "凭据未通过认证", 402: "账户余额不足", 403: "账户未获得模型访问权限",
                        429: "请求过于频繁，请稍后重试"}

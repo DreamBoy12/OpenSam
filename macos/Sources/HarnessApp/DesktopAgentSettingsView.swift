@@ -110,6 +110,19 @@ struct DesktopAgentSettingsView: View {
                         .disabled(value.agents.count >= 24)
                         .accessibilityIdentifier("add-reply-agent")
                 }
+                HStack {
+                    ForEach(["deepseek-harness", "trae-personal"], id: \.self) { preset in
+                        let isDeepSeek = preset == "deepseek-harness"
+                        let name = isDeepSeek ? "DeepSeek Harness" : "TRAE 个人版"
+                        let alias = isDeepSeek ? "deepseek" : "trae"
+                        if !value.agents.contains(where: { $0.id == preset || $0.alias.lowercased() == alias ||
+                            $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                            Button("添加 " + name) {
+                                addAgent(DesktopAgentEntry(id: preset, name: name, alias: alias))
+                            }.disabled(value.agents.count >= 24)
+                        }
+                    }
+                }
                 ForEach(value.agents) { item in
                     Button {
                         selectedID = item.id
@@ -222,8 +235,7 @@ struct DesktopAgentSettingsView: View {
         return issues[item.id] ?? (item.kind == "codex" ? "CLI 已找到" : "已配置")
     }
 
-    private func addAgent() {
-        let item = DesktopAgentEntry()
+    private func addAgent(_ item: DesktopAgentEntry = DesktopAgentEntry()) {
         draft?.agents.append(item)
         selectedID = item.id
         saved = false

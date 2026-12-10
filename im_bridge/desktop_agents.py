@@ -15,9 +15,10 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .entry_permissions import EntryPermissions
 from .agent_base import SessionContext, personal_reply_instructions
 from . import ai_knowledge
-from .codex_client import CodexClient
+from .codex_client import CodexClient, model_args
 from .codex_stream import MODEL_UNAVAILABLE_NOTICE
 from .config_loader import AgentHTTPConfig
 from .deepseek_provider import LoopError
@@ -62,6 +63,7 @@ class DesktopAgents:
     def __init__(self, store, config, get_legacy_router=None):
         self.store = store
         self.config = config
+        self.permissions = EntryPermissions(store)
         self.get_legacy_router = get_legacy_router
         with store.connect() as db:
             db.executescript("""
@@ -100,7 +102,7 @@ class DesktopAgents:
                 if row is None or row[0]:
                     settings.default_id = builtin.id
                 settings.agents.insert(0, builtin)
-            return settings
+            return self.permissions.apply(settings)
 
     def save(self, proposed):
         agents = {item.id: item for item in proposed.agents}
@@ -185,6 +187,7 @@ class DesktopAgents:
         return [a for a in self.settings(chat=False).agents if a.enabled and not self.unavailable(a)]
 
     def check_handoff_target(self, selected):
+        self.permissions.check_model(selected.id, selected.model)
         current = next((a for a in self.handoff_targets() if a.id == selected.id), None)
         if current != selected:
             raise LoopError("目标 Agent 的配置已更改或当前不可用，本轮未分发，请核对设置。")
@@ -249,7 +252,8 @@ class DesktopAgents:
         has_media = storage is not None and any(part["type"] != "text" for part in parts or ())
         if not ai_knowledge.requires_codex(
                 prompt, reference=reference, previous_ai=last_ai,
-                provider=self.loop.provider if self.loop else None, media=evidence if has_media else None):
+                provider=self.loop.classifier(settings) if self.loop else None,
+                media=evidence if has_media else None):
             return None
         return self.knowledge_codex(settings), previous
 
@@ -329,13 +333,14 @@ class DesktopAgents:
 
     def select_chat(self, settings, text, cid, actor, key, parts=(), storage=None, *, topic=None):
         item, prompt, explicit = choose_agent(settings, text)
+        self.permissions.check(item.id)
         if not explicit and (self.loop or item.kind != "codex" or parts):
             selection = self.knowledge_route(settings, prompt, cid, actor, key, parts, storage, topic=topic)
             if selection is not None:
                 codex, previous = selection
                 return codex, prompt, False, "", previous
         pinned = ""
-        if self.loop and item.kind != "loop":
+        if self.loop and item.kind != "loop" and any(a.kind == "loop" and a.enabled for a in settings.agents):
             pending = self.loop.state.pending_target((cid, actor)) is not None
             if pending or needs_direct_triage(prompt):
                 builtin = next(a for a in settings.agents if a.kind == "loop")
@@ -489,6 +494,9 @@ class DesktopAgents:
             db.execute("INSERT OR IGNORE INTO desktop_agent_threads VALUES(?,?,?)", (topic, backend, returned))
 
     def restricted_answer(self, item, request, image=None):
+        self.permissions.check(item.id)
+        if item.kind != "loop":
+            self.permissions.check_model(item.id, item.model)
         if contains_private_output(request, []):
             raise HTTPException(422, "消息或引用含有私有配置内容。")
         if item.kind == "loop":
@@ -503,6 +511,7 @@ class DesktopAgents:
             result = client.execute(request, **kwargs)
         else:
             result = CodexClient.comment_answer(self.config.codex, request, item.model, image=image)
+        self.permissions.check_model(item.id, item.model)
         return self.readable_answer(result)
 
     @staticmethod
@@ -512,6 +521,15 @@ class DesktopAgents:
         return result.text.strip()
 
     def send(self, cid, original_session, text, key, parts=None, storage=None, *, bound_session=""):
+        entry = "desktop"
+        with self.permissions.using(entry):
+            if not self.loop:
+                with self.permissions.request(entry, text, self) as body:
+                    return self._send(cid, original_session, text, key, parts, storage, bound_session=bound_session,
+                                      routing_text=body)
+            return self._send(cid, original_session, text, key, parts, storage, bound_session=bound_session)
+
+    def _send(self, cid, original_session, text, key, parts, storage, *, bound_session, routing_text=None):
         with self.store.path.with_suffix(".execution.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -548,7 +566,7 @@ class DesktopAgents:
             else:
                 settings = self.settings()
                 item, prompt, explicit, _, knowledge = self.select_chat(
-                    settings, text, cid, msg.sender_id, message_key, parts, storage)
+                    settings, routing_text if routing_text is not None else text, cid, msg.sender_id, message_key, parts, storage)
                 if reason := self.unavailable(item):
                     raise HTTPException(409, f"{item.name}：{reason}")
                 if parts and knowledge is None:
@@ -587,6 +605,9 @@ class DesktopAgents:
                 self.store.finish_execution(rid, "failed" if reply.status == "failed" else "completed")
 
     def execute(self, item, msg, cid, key, prompt, original_session="", storage=None, *, pinned="", authorization_text=None):
+        self.permissions.check(item.id)
+        if item.kind != "loop":
+            self.permissions.check_model(item.id, item.model)
         if item.kind == "loop":
             try:
                 answer = self.loop.answer(msg, cid, key, prompt, msg.parts, storage, pinned=pinned, original_session=original_session)
@@ -640,7 +661,7 @@ class DesktopAgents:
                             registered_title = old.title
             codex_config = self.config.codex
             if item.model:
-                codex_config = replace(codex_config, cli_args=[*codex_config.cli_args, "--model", item.model])
+                codex_config = replace(codex_config, cli_args=model_args(codex_config.cli_args, item.model))
             client = CodexClient(codex_config)
             context = SessionContext(session_id=cid, native_session_id=native_id, working_dir=working_dir)
             if msg.topic_decision:
@@ -673,6 +694,7 @@ class DesktopAgents:
             client = HTTPAgentClient(self.http_config(item))
             history = self.history(cid, "agent:" + backend) if reuse else []
             result = client.execute(prompt, session_ctx=context, history=history)
+        self.permissions.check_model(item.id, item.model)
         sender = "agent:" + backend
         if not result.success or not result.text or contains_private_output(result.text, result.files):
             notice = f"{item.name} 未能完成回复，请检查连接、登录或模型配置后重试。"

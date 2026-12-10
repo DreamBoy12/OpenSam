@@ -2,7 +2,7 @@ import Foundation
 import Combine
 
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case chat, appearance, permissions, connection, agents, deepSeek, externalServices, documentWatch, service, detail
+    case chat, appearance, permissions, connection, agents, entryAgents, deepSeek, externalServices, documentWatch, service, detail
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -11,6 +11,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .permissions: return "聊天权限"
         case .connection: return "连接设置"
         case .agents: return "Agent"
+        case .entryAgents: return "入口与 Agent"
         case .deepSeek: return "DeepSeek API"
         case .externalServices: return "外部服务"
         case .documentWatch: return "文档同步策略"
@@ -25,6 +26,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .permissions: return "slider.horizontal.3"
         case .connection: return "link"
         case .agents: return "person.2"
+        case .entryAgents: return "square.grid.3x3"
         case .deepSeek: return "key"
         case .externalServices: return "antenna.radiowaves.left.and.right"
         case .documentWatch: return "doc.text.magnifyingglass"

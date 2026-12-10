@@ -39,6 +39,8 @@ class LoopRoute:
     session: str = ""
     reply_as: str = ""
     task_agent: str | None = None  # None leaves the task delegation alone, empty clears it.
+    entry: str = ""
+    model_choice: tuple[str, str] | None = None
 
 
 def scoped_route(loop, settings, text, scope):
@@ -67,7 +69,7 @@ def scoped_route(loop, settings, text, scope):
     def evidence():
         return [vision_part(scope.image.data, scope.image.mime)] if scope.image else []
 
-    classifier = loop.provider if builtin.id in allowed and (not scope.has_image or scope.image) else None
+    classifier = loop.classifier(settings) if builtin.enabled and builtin.id in allowed and (not scope.has_image or scope.image) else None
     unclear = not prompt or vague_direct_request(prompt)
     if not unclear and not explicit and not pending and ai_knowledge.requires_codex(
             prompt, reference=scope.reference,

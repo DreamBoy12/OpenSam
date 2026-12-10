@@ -55,6 +55,25 @@ def _load_project_context() -> str:
         return ""
 
 
+def model_args(args, model):
+    """Select one model, retaining the other configured CLI options."""
+    if not model:
+        return list(args)
+    kept = []
+    values = iter(args)
+    for flag in values:
+        if flag in ("-m", "--model"):
+            next(values, None)
+        elif flag in ("-c", "--config"):
+            value = next(values, None)
+            if value is not None and value.partition("=")[0].strip() != "model":
+                kept.extend([flag, value])
+        elif not (flag.startswith(("--model=", "-m")) or flag.startswith("--config=") and
+                  flag[len("--config="):].partition("=")[0].strip() == "model"):
+            kept.append(flag)
+    return [*kept, "--model", model]
+
+
 class CodexClient(AgentClient):
     """Agent client that talks to OpenAI Codex CLI or API."""
 

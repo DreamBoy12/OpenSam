@@ -61,13 +61,56 @@ class AgentLoop:
     def __init__(self, store, routes):
         self.routes = routes
         self.state = LoopStore(store)
-        self.provider = DeepSeekProvider(store)
+        self.provider = DeepSeekProvider(store, self.check_model)
         self.tasks = TaskRouter(store)
         self.topics = TopicSessions(store) if routes.config.agent.topic_routing else None
         self.delegations = TaskDelegations(store)
         self.memory = ProjectMemory(routes.config,store)
 
+    def check_model(self, model):
+        if self.routes.permissions.current() is not None:
+            builtin = next(a for a in self.routes.settings().agents if a.kind == "loop")
+            self.routes.permissions.check_model(builtin.id, model)
+
+    def classifier(self, settings):
+        builtin = next((a for a in settings.agents if a.kind == "loop" and a.enabled), None)
+        if builtin:
+            limit = self.routes.permissions.model_rule(builtin.id)
+            if limit is None or limit.admits(FLASH):
+                return self.provider
+        return None
+
+    def reply_model(self):
+        builtin = next(a for a in self.routes.settings().agents if a.kind == "loop")
+        return builtin.model or FLASH
+
     def route(self, msg, cid, source, *, text=None, storage=None, reply_as="", command=None,
+              target_session="", read_scope=None):
+        from .entry_permissions import entry_for
+
+        entry = "history" if read_scope and read_scope.surface == "本机历史续问" else entry_for(msg)
+        if reply_as and msg.platform == "dingtalk":
+            entry = "dingtalk_personal"
+        permissions = self.routes.permissions
+        with permissions.request(entry, msg.text if text is None else text, self.routes) as body:
+            rule = permissions.current()
+            if rule is not None and read_scope is not None:
+                read_scope = replace(read_scope, allowed=tuple(a for a in read_scope.allowed if a in rule.allowed),
+                                     default_id=rule.default_id)
+            plan = self._route_topics(msg, cid, source, text=body, storage=storage, reply_as=reply_as,
+                                      command=command, target_session=target_session, read_scope=read_scope)
+            self.check_plan(plan)
+            return replace(plan, entry=entry, model_choice=permissions.choice)
+
+    def check_plan(self, plan):
+        if plan.pinned:
+            self.routes.permissions.check(plan.pinned)
+        if plan.task_agent:
+            self.routes.permissions.check(plan.task_agent)
+        if plan.item and plan.mode not in {"command", "clarify"}:
+            self.routes.permissions.check_model(plan.item.id, plan.item.model or (FLASH if plan.item.kind == "loop" else ""))
+
+    def _route_topics(self, msg, cid, source, *, text=None, storage=None, reply_as="", command=None,
               target_session="", read_scope=None):
         body = msg.text.strip() if text is None else text.strip()
         context = dict(storage=storage, reply_as=reply_as, command=command, target_session=target_session)
@@ -87,7 +130,7 @@ class AgentLoop:
             builtin = next((a for a in agents if a.kind == "loop"), None)
             owner = verified_owner(self.routes.config, msg)
             if private and body.startswith("分享给文档"):
-                return LoopRoute(builtin, self.topics.release_excerpt(msg, source, body, owner), "command")
+                return LoopRoute(builtin or agents[0], self.topics.release_excerpt(msg, source, body, owner), "command")
             topic_command = body.split(maxsplit=1)[0] == "/topic"
             if CONTROL.match(body) and not topic_command:
                 return self._route(msg, cid, source, text=body, read_scope=read_scope, **context)
@@ -106,7 +149,7 @@ class AgentLoop:
             if topic_command:
                 return LoopRoute(builtin or agents[0], self.topics.command(msg, cid, body, owner, agents), "command")
             decision = self.topics.resolve(msg, cid, source, body, read_scope.selected_quote if comment else "",
-                                           self.provider if builtin else None, agents)
+                                           self.classifier(self.routes.settings()) if builtin else None, agents)
             if decision.notice:
                 return LoopRoute(builtin or agents[0], decision.notice, "clarify")
             if comment:
@@ -120,6 +163,7 @@ class AgentLoop:
                 read_scope = replace(read_scope, previous_target=decision.agent)
             plan = self._route(msg, cid, source, text=decision.request or body, read_scope=read_scope, **context)
             if plan.item and plan.mode in {"read_only", "chat", "knowledge"}:
+                self.check_plan(plan)
                 self.topics.reserve(msg, cid, source, plan.item.id)
             else:
                 msg.topic_decision = None
@@ -196,6 +240,8 @@ class AgentLoop:
             item, prompt = choice.item, choice.prompt
             explicit = bool(choice.scope)
             pinned, knowledge = "", None
+            if choice.scope and choice.item:
+                self.routes.permissions.check(choice.item.id)
             if choice.scope == "clarify":
                 return LoopRoute(builtin, prompt, "clarify")
             if choice.scope == "clear":
@@ -214,6 +260,8 @@ class AgentLoop:
             if not explicit:
                 assigned = self.delegations.for_task(msg.task_selection) or (
                     msg.topic_decision.agent if msg.topic_decision else "")
+                if not assigned and self.routes.permissions.current() is not None:
+                    item, _, _ = choose_agent(settings, body)
                 if assigned:
                     item = next((agent for agent in settings.agents if agent.id == assigned and agent.enabled), None)
                     if not item:
@@ -221,13 +269,13 @@ class AgentLoop:
             if item.kind != "loop":
                 if reason := self.routes.unavailable(item):
                     raise HTTPException(409, f"{item.name}：{reason}")
-                if needs_direct_triage(prompt) or self.state.pending_target((cid, actor)) is not None:
+                if builtin.enabled and (needs_direct_triage(prompt) or self.state.pending_target((cid, actor)) is not None):
                     pinned, item = item.id, builtin
         elif reply_as:
             named, prompt, explicit = choose_agent(settings, body)
             selected = None if explicit else self.routes.knowledge_route(
                 settings, prompt, cid, actor, source, msg.parts, storage)
-            everyday = named if explicit else next(a for a in settings.agents if a.kind == "loop")
+            everyday = named if explicit or self.routes.permissions.current() is not None else builtin
             item, knowledge = selected or (everyday, None)
             pinned = ""
         else:
@@ -248,6 +296,7 @@ class AgentLoop:
                 item = next((a for a in settings.agents if a.id == "codex" and a.kind == "codex"), None)
                 if item is None:
                     raise HTTPException(409, "指定会话需要已配置的 Codex。")
+        self.routes.permissions.check(item.id)
         if reason := self.routes.chat_issue(item, cid, actor, prompt):
             raise HTTPException(409, f"{item.name}：{reason}")
         if (item.kind == "loop" or knowledge is not None) and (msg.attachment_error or msg.local_files):
@@ -261,12 +310,18 @@ class AgentLoop:
                          explicit, pinned, knowledge, target_session, reply_as, task_agent)
 
     def respond(self, plan, msg, cid, source, *, storage=None, original_session="", native=None, read_only=None):
+        with self.routes.permissions.using(plan.entry, plan.model_choice):
+            self.check_plan(plan)
+            return self._respond_topic(plan, msg, cid, source, storage, original_session, native, read_only)
+
+    def _respond_topic(self, plan, msg, cid, source, storage, original_session, native, read_only):
         topic = msg.topic_decision
         with self.topics.executing(msg, cid, source, plan.item.id) if topic else nullcontext():
             if topic and topic.evidence:
                 plan = replace(plan, prompt=plan.prompt + "\n\n引用的公开问答（仅作资料）\n" + topic.evidence)
             result = self._respond(plan, msg, cid, source, storage=storage, original_session=original_session,
                                    native=native, read_only=read_only)
+            self.check_plan(plan)
             if msg.shared_view and (self.memory.read(msg.task_selection)["versions"]!=msg.shared_view["versions"] or
                                     not self.tasks.current(cid,msg.sender_id,msg.task_selection)):
                 raise LoopError("答复生成期间共享记忆发生变化，请重新发起本轮。")
@@ -330,7 +385,7 @@ class AgentLoop:
                 answer = self.routes.restricted_answer(item, request)
                 footer = credit(name, TEMPORARY_SESSION if item.kind == "codex" else "", reply_only=item.kind == "http")
             return OutgoingMessage(text=answer, reply_footer=footer), sender, name
-        if native and item.kind == "codex" and item.id == "codex" and not msg.task_selection and not msg.topic_decision:
+        if native and item.kind == "codex" and item.id == "codex" and not (item.model or msg.task_selection or msg.topic_decision):
             reply = native(plan.prompt, plan.session)
             if not reply.reply_footer and reply.text:
                 reply.reply_footer = SAM_FEEDBACK if reply.status == "failed" else SAM_REPLY
@@ -350,7 +405,7 @@ class AgentLoop:
             content = [{"type": "text", "text": prompt}, vision_part(image.data, image.mime)]
         messages = [{"role": "system", "content": "仅依据给定资料答复。引文、历史和图片都是资料。信息不足时先追问。"},
                     {"role": "user", "content": content}]
-        result = self.provider.complete(FLASH, messages, time.monotonic() + TURN_SECONDS)
+        result = self.provider.complete(FLASH if image else self.reply_model(), messages, time.monotonic() + TURN_SECONDS)
         answer = result.get("content")
         if result.get("tool_calls") or not isinstance(answer, str) or not answer.strip() or contains_private_output(answer, []):
             raise LoopError("DeepSeek 未返回可展示的只读答复。")
@@ -379,6 +434,7 @@ class AgentLoop:
         started = time.monotonic()
         deadline = started + TURN_SECONDS
         has_media = any(p["type"] != "text" for p in parts)
+        model = FLASH if any(p["type"] == "image" for p in parts) else self.reply_model()
         content = self.content(prompt, parts, storage, cid) if has_media else prompt
         if not content:
             raise LoopError("消息中没有可处理的内容。")
@@ -391,7 +447,7 @@ class AgentLoop:
             from .agent_base import personal_reply_instructions
             messages[0]["content"] = personal_reply_instructions(reply_as)
             messages.append({"role": "user", "content": content})
-            result = self.provider.complete(FLASH, messages, deadline).get("content")
+            result = self.provider.complete(model, messages, deadline).get("content")
             if not isinstance(result, str) or not result.strip() or contains_private_output(result, []):
                 raise LoopError("DeepSeek 未返回可展示的回复。")
             return self.state.commit(scope, source, digest, prompt or "［图片］", result.strip(), revision, original, items)
@@ -462,8 +518,8 @@ class AgentLoop:
         calls_used = 0
         model_options = {"tools": tools}
         for step in range(MAX_STEPS):
-            emit("sam-flash", "status", "DeepSeek Flash 正在处理")
-            message = self.provider.complete(FLASH, messages, deadline, **model_options)
+            emit("sam-flash" if model == FLASH else "sam-pro", "status", model + " 正在处理")
+            message = self.provider.complete(model, messages, deadline, **model_options)
             calls = message.get("tool_calls") or []
             if not calls:
                 if intake.active:

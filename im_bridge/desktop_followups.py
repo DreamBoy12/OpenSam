@@ -16,7 +16,8 @@ LOCAL_AUTHOR = "local-owner"
 
 
 class DesktopFollowups:
-    def __init__(self, store, get_router):
+    def __init__(self, store, get_router, routes=None):
+        self.routes = routes
         self.store = store
         self.get_router = get_router
         self.dispatcher = ReceptionDispatcher(workers=4, capacity=4)
@@ -71,7 +72,11 @@ class DesktopFollowups:
         history = self.store.local_followup_context(cid, key)
         if router.agent_routing and router.agent_routing.loop:
             routes=router.agent_routing
-            selection=routes.loop.tasks.select(message,cid,key,message.text,owner=True)
+            try:
+                with routes.permissions.request("history", message.text, routes) as body:
+                    selection = routes.loop.tasks.select(message, cid, key, body, owner=True)
+            except HTTPException as error:
+                return OutgoingMessage(text=error.detail, status="failed", user_visible_error=True)
             if selection.task:
                 from .loop_store import encode
                 selection.revision=encode(routes.loop.memory.read(selection)["epochs"])
@@ -85,9 +90,9 @@ class DesktopFollowups:
             agent = router.agent
             if item and item.model:
                 from dataclasses import replace
-                from .codex_client import CodexClient
+                from .codex_client import CodexClient, model_args
                 config = router.config.codex
-                agent = CodexClient(replace(config, cli_args=[*config.cli_args, "--model", item.model]))
+                agent = CodexClient(replace(config, cli_args=model_args(config.cli_args, item.model)))
             result = agent.execute_local_followup(
                 prompt, authorization_text=question,
                 session_ctx=SessionContext(session_id=cid, working_dir=agent.working_dir))
@@ -107,6 +112,21 @@ class DesktopFollowups:
             except (HTTPException, LoopError) as error:
                 detail = error.detail if isinstance(error, HTTPException) else str(error)
                 return OutgoingMessage(text=detail, status="failed", user_visible_error=True)
+        routes = self.routes or getattr(router, "entry_routes", None)
+        if routes is not None:
+            from .desktop_agents import choose_agent
+            try:
+                with routes.permissions.request("history", message.text, routes) as body:
+                    if routes.permissions.current() is not None or routes.permissions.choice:
+                        item, prompt, _ = choose_agent(routes.settings(), body)
+                        if item.kind != "codex" or not item.enabled:
+                            raise HTTPException(409, "飞书日志只支持本机只读 Codex 续问。")
+                        routes.permissions.check_model(item.id, item.model)
+                        reply = read_only(item, prompt)
+                        routes.permissions.check_model(item.id, item.model)
+                        return reply
+            except HTTPException as error:
+                return OutgoingMessage(text=error.detail, status="failed", user_visible_error=True)
         return read_only(None, message.text)
 
     def finish(self, cid, key, rid, reply):

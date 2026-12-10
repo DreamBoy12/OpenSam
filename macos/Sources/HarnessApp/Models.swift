@@ -36,6 +36,7 @@ final class DesktopModel: ObservableObject {
     @Published var feishuLocalFollowupsAvailable = false
     @Published var documentWatchAvailable = false
     @Published var desktopAgents: DesktopAgentSettings?
+    @Published var entryPermissionRows: [EntryPermissionRow]?
     var builtinSenderID: String? { desktopAgents?.agents.first { $0.kind == "loop" }.map { "agent:" + $0.id } }
     @Published var archiveAvailable = false
     @Published var pagedHistoryAvailable = false
@@ -305,6 +306,7 @@ final class DesktopModel: ObservableObject {
         recoveryAvailable = false; memoryRetryAvailable = false
         imageAttachmentsAvailable = false; asyncTurnsAvailable = false; multipleActivitiesAvailable = false; capabilitiesLoaded = false
         desktopAgentRoutingAvailable = false; desktopAgents = nil
+        entryPermissionRows = nil
         feishuLocalFollowupsAvailable = false
         documentWatchAvailable = false
         workItems = []; workItemsError = nil
@@ -704,6 +706,7 @@ extension DesktopModel {
             feishuLocalFollowupsAvailable = capabilities.features.contains("feishu_local_followups")
             documentWatchAvailable = capabilities.features.contains("document_watch")
             if desktopAgentRoutingAvailable { try? await loadDesktopAgents() }
+            if !capabilities.features.contains("entry_agent_permissions") { entryPermissionRows = nil }
         } catch {
             guard connected && generation == imageGeneration else { return }
             recoveryAvailable = false; memoryRetryAvailable = false
@@ -711,6 +714,37 @@ extension DesktopModel {
             imageAttachmentsAvailable = false; asyncTurnsAvailable = false; multipleActivitiesAvailable = false
             feishuLocalFollowupsAvailable = false
             capabilitiesLoaded = false
+        }
+    }
+
+    func loadEntryPermissions() async throws {
+        let generation = connectionGeneration
+        let snapshot: EntryPermissionSnapshot = try await request("/entry-agent-permissions")
+        guard connected && generation == connectionGeneration else { throw APIError(message: "连接已切换，请重新载入。") }
+        let previous = Dictionary(uniqueKeysWithValues: (entryPermissionRows ?? []).map { ($0.id, $0) })
+        entryPermissionRows = snapshot.entries.map { row in
+            if let saved = previous[row.id], saved.revision > row.revision { return saved }
+            return row
+        }
+    }
+
+    func saveEntryPermission(_ row: EntryPermissionRow, rule: EntryAgentRule?) async throws {
+        let generation = connectionGeneration
+        struct Edit: Encodable {
+            let revision: Int
+            let rule: EntryAgentRule?
+            enum CodingKeys: CodingKey { case revision, rule }
+            func encode(to encoder: Encoder) throws {
+                var body = encoder.container(keyedBy: CodingKeys.self)
+                try body.encode(revision, forKey: .revision)
+                try body.encode(rule, forKey: .rule)
+            }
+        }
+        let updated: EntryPermissionRow = try await request("/entry-agent-permissions/" + row.id, method: "PUT",
+            body: JSONEncoder().encode(Edit(revision: row.revision, rule: rule)))
+        guard connected && generation == connectionGeneration else { throw APIError(message: "连接已切换，请重新载入。") }
+        if let i = entryPermissionRows?.firstIndex(where: { $0.id == updated.id }), updated.revision >= (entryPermissionRows?[i].revision ?? 0) {
+            entryPermissionRows?[i] = updated
         }
     }
 

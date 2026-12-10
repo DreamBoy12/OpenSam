@@ -1,5 +1,35 @@
 import Foundation
 
+struct EntryModelLimit: Codable, Equatable {
+    var allowed: [String]
+    var defaultModel: String
+    enum CodingKeys: String, CodingKey { case allowed, defaultModel = "default" }
+}
+
+struct EntryAgentRule: Codable, Equatable {
+    var allowed: [String]
+    var default_id: String
+    var models: [String: EntryModelLimit]
+}
+
+struct EntryAgentOption: Decodable, Identifiable {
+    let id, slot, name, alias, kind, model: String
+    let models: [String]
+    let custom_models, enabled, supported, configured: Bool
+}
+
+struct EntryPermissionRow: Decodable, Identifiable {
+    let id, name, group, detail: String
+    let revision: Int
+    let inherited: Bool
+    let rule: EntryAgentRule
+    let agents: [EntryAgentOption]
+    let unavailable: String?
+    var status: String { unavailable != nil ? "接收器不可用" : inherited ? "沿用原设置" : rule.allowed.isEmpty ? "已关闭" : "单独配置" }
+}
+
+struct EntryPermissionSnapshot: Decodable { let entries: [EntryPermissionRow] }
+
 struct DesktopAgentEntry: Codable, Equatable, Identifiable {
     var id: String = UUID().uuidString
     var name = ""

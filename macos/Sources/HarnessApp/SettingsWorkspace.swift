@@ -13,9 +13,10 @@ struct SettingsWorkspace: View {
                         .help("返回聊天（Esc 或 ⌘ ,）")
                     Text("设置").font(.system(size: 24, weight: .semibold)).padding(.bottom, 30)
                     if model.isCyberSAM {
-                        section("服务与协作", pages: [.externalServices, .agents, .deepSeek, .documentWatch])
+                        section("服务与协作", pages: [.externalServices, .agents, .entryAgents, .deepSeek, .documentWatch])
                         section("本机管理", pages: [.connection, .permissions, .service])
                     } else {
+                        if model.desktopAgentRoutingAvailable { section("服务与协作", pages: [.agents, .entryAgents]) }
                         section("连接与权限", pages: [.permissions, .connection, .service])
                     }
                     section("个人", pages: [.appearance])
@@ -33,6 +34,8 @@ struct SettingsWorkspace: View {
                     PermissionsView(isCyberSAM: model.isCyberSAM) { navigation.finishNavigation() }
                 case .agents:
                     DesktopAgentSettingsView()
+                case .entryAgents:
+                    EntryAgentPermissionsView().id(model.connectionGeneration)
                 case .documentWatch:
                     DocumentWatchSettingsView()
                 default:

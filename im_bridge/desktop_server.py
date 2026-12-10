@@ -353,9 +353,11 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
     if desktop_agent_routing and config.agent.type.lower() == "codex" and config.codex.mode == "cli":
         from .desktop_agents import AgentSettings, DesktopAgents
         desktop_agents = DesktopAgents(store, config, get_router)
+        from .entry_permissions import mount_entry_permissions
+        mount_entry_permissions(app, desktop_agents, config_path)
         if config.session.enabled:
             from .desktop_followups import DesktopFollowups
-            local_followups = DesktopFollowups(store, get_router)
+            local_followups = DesktopFollowups(store, get_router, desktop_agents)
 
         @app.get("/desktop-agents")
         def get_desktop_agents():
@@ -468,7 +470,7 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
             features.extend(["deepseek_agent_loop", "image_attachments", "ordered_message_parts"])
         features.append("document_comment_history")
         if desktop_agents is not None:
-            features.append("desktop_agent_routing")
+            features.extend(("desktop_agent_routing", "entry_agent_permissions"))
         if local_followups is not None:
             features.append("feishu_local_followups")
         if document_watch is not None:
