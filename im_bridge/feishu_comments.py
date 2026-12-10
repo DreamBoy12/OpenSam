@@ -280,6 +280,7 @@ class CommentCLI:
 
 class FeishuComments:
     def __init__(self, config, cli=None, agent=None, status=None):
+        self.config = config
         self.status = status
         self.policy = config.feishu.comments
         self.scope = queue_scope(config.feishu)
@@ -290,6 +291,8 @@ class FeishuComments:
         self.owner_started = process_started(os.getpid())
         self.done = threading.Event()
         self.process_lock = threading.Lock()
+        self.claim_lock = threading.Lock()
+        self.claimed = set()
         self.process = None
         with self.store.connect() as db:
             db.executescript("""
@@ -351,6 +354,14 @@ class FeishuComments:
                                   notice.author, "飞书评论作者", bot_instance=self.scope,
                                   platform_msg_id=notice.reply)
         cid = self.store.conversation_id(message)
+        if self.config.agent.topic_routing:
+            # In-flight jobs accepted before the upgrade retain their original message keys.
+            with self.store.connect() as db:
+                legacy = db.execute("SELECT 1 FROM chat_messages WHERE message_key=?", (f"{cid}:{notice.reply}",)).fetchone()
+            if not legacy:
+                document_chat = f"{prefix}:{notice.document}:document"
+                cid = self.store.conversation_id(replace(message, chat_id=document_chat))
+                message = replace(message, history_conversation_id=cid)
         return message, cid, f"{cid}:{notice.reply}"
 
     def history(self, db, notice):
@@ -360,6 +371,8 @@ class FeishuComments:
                 and run["owner_started"] == self.owner_started and run["state"] == "running"):
             return cid, key, run["id"]
         if run is None:
+            if message.history_conversation_id:
+                message = replace(message, chat_id=message.chat_id.rsplit(":", 1)[0] + ":document")
             self.store.receive(message, title_override="飞书评论", db=db)
         rid = self.store.start_execution(cid, key, resume=True, db=db)
         if run is None:
@@ -384,14 +397,14 @@ class FeishuComments:
                   AND j.file_type=:kind AND j.author=:author)
                 SELECT DISTINCT j.id, m.message_key AS source, m.text AS user, a.text AS answer, q.item_key AS clarification, q.text AS target FROM threads t
                 JOIN feishu_comment_jobs j ON j.comment=t.comment AND j.id<t.cutoff
-                JOIN conversations c ON c.platform='feishu' AND c.bot_instance=j.scope AND c.chat_id=:prefix || j.comment
+                JOIN conversations c ON c.platform='feishu' AND c.bot_instance=j.scope AND (c.chat_id=:prefix || j.comment OR c.id=:cid)
                 JOIN chat_messages m ON m.message_key=c.id || ':' || j.reply AND m.sender_id=j.author
                 JOIN chat_messages a ON a.message_key=m.message_key || ':reply' AND a.status='sent'
                 LEFT JOIN executions e ON e.message_key=m.message_key
                 LEFT JOIN execution_steps q ON q.execution_id=e.id AND q.item_key='loop-clarify'
                 WHERE j.state='sent' AND j.scope=:scope AND j.document=:doc AND j.file_type=:kind AND j.author=:author
                 ORDER BY j.id DESC LIMIT 6""", dict(comment=notice.comment, job=job["id"], scope=self.scope,
-                    doc=notice.document, kind=notice.file_type, author=notice.author, prefix=prefix)).fetchall()
+                    doc=notice.document, kind=notice.file_type, author=notice.author, prefix=prefix,cid=cid)).fetchall()
         history = []
         for r in reversed(rows):
             origin = r["source"].rsplit(":",1)[0]
@@ -401,6 +414,11 @@ class FeishuComments:
                             "clarifying":bool(r["clarification"]),"target":r["target"] or "",
                             "task":route.task if route else "", "revision":route.revision if route else "",
                             "generation":route.generation if route else 0})
+        if self.config.agent.topic_routing:
+            audience = hashlib.sha256(f"{self.scope}:{notice.file_type}:{notice.document}".encode()).hexdigest()
+            if job["whole_delivery"] and not self.policy.all_mentions:
+                audience += ":private:" + notice.author
+            message = replace(message, topic_audience=audience, topic_lane=notice.comment)
         return self.routes.comment_response(text, self.policy.agents, context=context, history=history,
                                             message=replace(message, platform="feishu-comment", text=text), cid=cid, key=key)
 
@@ -559,12 +577,22 @@ class FeishuComments:
         return "img:" + hashlib.sha256((text + "\0" + token).encode()).hexdigest()
 
     def process_one(self):
-        with self.store.connect() as db:
-            job = db.execute("""SELECT * FROM feishu_comment_jobs
-                WHERE scope=? AND state IN ('queued','ready','sending') AND next_attempt <= ?
-                ORDER BY id LIMIT 1""", (self.scope, time.time())).fetchone()
-        if job is None:
-            return False
+        with self.claim_lock:
+            with self.store.connect() as db:
+                jobs = db.execute("""SELECT * FROM feishu_comment_jobs
+                    WHERE scope=? AND state IN ('queued','ready','sending') AND next_attempt <= ?
+                    ORDER BY id LIMIT 32""", (self.scope, time.time())).fetchall()
+            job = next((row for row in jobs if row["id"] not in self.claimed), None)
+            if job is None:
+                return False
+            self.claimed.add(job["id"])
+        try:
+            return self._process_job(job)
+        finally:
+            with self.claim_lock:
+                self.claimed.discard(job["id"])
+
+    def _process_job(self, job):
         notice = CommentNotice(*(job[key] for key in ("document", "comment", "reply", "author", "kind", "file_type")))
         try:
             if not notice.allowed(self.policy):
@@ -593,6 +621,11 @@ class FeishuComments:
                     return False
                 # Persist the remote write intent first. A failure after this transition
                 # can only be reconciled by a read, even if CLI returned no reply ID.
+                if self.routes and self.routes.loop and self.routes.loop.topics:
+                    try:
+                        self.routes.loop.topics.assert_current(key)
+                    except LoopError as error:
+                        raise Review(str(error)) from None
                 self.update(job, "sending")
                 try:
                     send = self.cli.whole_answer if job["whole_delivery"] else self.cli.answer
@@ -638,7 +671,8 @@ class FeishuComments:
                     return False
                 try:
                     with report_to(lambda *args: self.store.step(rid, *args)):
-                        agent, result = self.generate(notice, job, context, text, cid, key)
+                        agent, result = self.generate(notice, {**dict(job), "whole_delivery": comment["is_whole"]},
+                                                      context, text, cid, key)
                 except LoopError as error:
                     raise Review(str(error)) from None
                 except subprocess.TimeoutExpired:
@@ -749,8 +783,10 @@ class FeishuComments:
             ):
                 logger.error("Feishu comment events require a supporting lark-cli (v1.0.100 verified)")
                 return
-        worker = threading.Thread(target=self.work, name="feishu-comment-jobs", daemon=True)
-        worker.start()
+        workers = [threading.Thread(target=self.work,name=f"feishu-comment-{i}",daemon=True)
+                   for i in range(4 if self.config.agent.topic_routing else 1)]
+        for worker in workers:
+            worker.start()
         recovery = None
         if self.policy.all_mentions and self.policy.transport == "event":
             from .feishu_comment_recovery import MentionRecovery
@@ -763,7 +799,8 @@ class FeishuComments:
                 self.listen()
         finally:
             self.stop()
-            worker.join(timeout=2)
+            for worker in workers:
+                worker.join(timeout=2)
             if recovery:
                 recovery.join(timeout=2)
 

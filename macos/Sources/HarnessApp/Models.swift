@@ -224,7 +224,6 @@ final class DesktopModel: ObservableObject {
             }
             process.arguments = arguments
             var env = ProcessInfo.processInfo.environment
-            if isCyberSAM { env["CYBERSAM_AGENT_LOOP"] = "1" }
             env["HARNESS_DESKTOP_TOKEN"] = token
             env["HARNESS_DESKTOP_PARENT"] = String(ProcessInfo.processInfo.processIdentifier)
             env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")

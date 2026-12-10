@@ -22,6 +22,9 @@ class DesktopStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS document_history_members(
+                    member TEXT PRIMARY KEY, document TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS document_history_group ON document_history_members(document);
                 CREATE TABLE IF NOT EXISTS listener_rules (source TEXT PRIMARY KEY, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS access_policies (
                     platform TEXT PRIMARY KEY, body TEXT NOT NULL);
@@ -53,6 +56,28 @@ class DesktopStore:
                 CREATE TABLE IF NOT EXISTS reply_attributions (
                     message_key TEXT PRIMARY KEY, footer TEXT NOT NULL);
             """)
+
+            if config.agent.topic_routing:
+                self.group_document_history(db)
+
+    @staticmethod
+    def group_document_history(db):
+        """Keep original message keys and attachment owners while projecting one document timeline."""
+        db.execute("BEGIN IMMEDIATE")
+        for row in db.execute("""SELECT * FROM conversations WHERE platform='feishu'
+            AND chat_id GLOB 'comment:*' AND id NOT IN (SELECT member FROM document_history_members)
+            ORDER BY updated_at DESC""").fetchall():
+            parts = row["chat_id"].split(":")
+            if len(parts) not in (3,4) or not all(parts):
+                continue
+            chat = ":".join([*parts[:-1],"document"])
+            identity = json.dumps(["feishu",row["bot_instance"],chat,""],ensure_ascii=False)
+            group = hashlib.sha256(identity.encode()).hexdigest()[:32]
+            if group==row["id"]:
+                continue
+            db.execute("""INSERT OR IGNORE INTO conversations(id,platform,bot_instance,chat_id,title,is_direct,updated_at)
+                       VALUES(?,'feishu',?,?,?,0,?)""",(group,row["bot_instance"],chat,row["title"],row["updated_at"]))
+            db.execute("INSERT OR IGNORE INTO document_history_members VALUES(?,?)",(row["id"],group))
 
     @contextmanager
     def connect(self):
@@ -261,6 +286,7 @@ class DesktopStore:
 
     def _conversation_rows(self, db, suffix, params):
         groups, people = {}, {}
+        visible = "WHERE c.id NOT IN (SELECT member FROM document_history_members)" if self.config.agent.topic_routing else ""
         for platform in IM_PLATFORMS:
             policy = self.policy(platform, db)
             groups.update({(platform, item["id"]): item.get("name") for item in policy["groups"]})
@@ -288,6 +314,7 @@ class DesktopStore:
             FROM conversations c
             LEFT JOIN chat_messages opening ON c.platform IN ('feishu','dingtalk')
                 AND opening.id=(SELECT id FROM chat_messages WHERE conversation_id=c.id AND role='user' ORDER BY id LIMIT 1)
+            {visible}
         ) AS titled {suffix}""", params)
         result = []
         for row in rows:
@@ -320,7 +347,8 @@ class DesktopStore:
             db.execute("BEGIN")
             rows = self._conversation_rows(db, f"WHERE {clause} ORDER BY updated_at DESC,id DESC LIMIT ?",
                                            (*params,limit+1))
-            counts = dict(db.execute(f"SELECT {source_case} AS source,COUNT(*) FROM conversations GROUP BY source"))
+            visible = "WHERE id NOT IN (SELECT member FROM document_history_members)" if self.config.agent.topic_routing else ""
+            counts = dict(db.execute(f"SELECT {source_case} AS source,COUNT(*) FROM conversations {visible} GROUP BY source"))
         counts["all"] = sum(counts.values())
         return {"items":rows[:limit], "has_more":len(rows)>limit, "counts":counts}
 
@@ -348,22 +376,27 @@ class DesktopStore:
     def messages(self, cid, before=0, limit=100, *, keys=None, oldest=0):
         self.reconcile_executions(cid)
         with self.connect() as db:
-            query = """SELECT m.*, a.footer AS reply_footer FROM chat_messages m
-                LEFT JOIN reply_attributions a USING(message_key) WHERE conversation_id=?"""
+            membership = "conversation_id=?"
+            members = (cid,)
+            if self.config.agent.topic_routing:
+                membership = "(conversation_id=? OR conversation_id IN (SELECT member FROM document_history_members WHERE document=?))"
+                members = (cid, cid)
+            query = f"""SELECT m.*, a.footer AS reply_footer FROM chat_messages m
+                LEFT JOIN reply_attributions a USING(message_key) WHERE {membership}"""
             if keys is None:
                 rows = db.execute(query + " AND (?=0 OR id<?) ORDER BY id DESC LIMIT ?",
-                                  (cid,before,before,limit)).fetchall()
+                                  (*members,before,before,limit)).fetchall()
             elif keys:
                 marks = ",".join("?" for _ in keys)
                 rows = db.execute(query + f" AND id>=? AND message_key IN ({marks}) ORDER BY id DESC",
-                                  (cid,oldest,*keys)).fetchall()
+                                  (*members,oldest,*keys)).fetchall()
             else:
                 return []
             user_keys = [r["message_key"] for r in rows if r["role"] == "user"]
             marks = ",".join("?" for _ in user_keys)
             runs = {r["message_key"]:dict(r) for r in db.execute(f"""SELECT id,message_key,state,started_at,
-                updated_at,ended_at FROM executions WHERE conversation_id=? AND message_key IN ({marks})""",
-                (cid,*user_keys))} if user_keys else {}
+                updated_at,ended_at FROM executions WHERE {membership} AND message_key IN ({marks})""",
+                (*members,*user_keys))} if user_keys else {}
             if runs:
                 ids = [run["id"] for run in runs.values()]
                 steps = {rid:[] for rid in ids}
@@ -437,7 +470,9 @@ class DesktopStore:
 
     def execution_steps(self, cid, rid, before=0, limit=100):
         with self.connect() as db:
-            if not db.execute("SELECT 1 FROM executions WHERE id=? AND conversation_id=?", (rid, cid)).fetchone():
+            if not db.execute("""SELECT 1 FROM executions WHERE id=? AND (conversation_id=? OR conversation_id IN
+                    (SELECT member FROM document_history_members WHERE document=? AND ?))""",
+                              (rid, cid, cid, self.config.agent.topic_routing)).fetchone():
                 return None
             rows = db.execute("SELECT * FROM execution_steps WHERE execution_id=? AND (?=0 OR id<?) ORDER BY id DESC LIMIT ?",
                               (rid, before, before, limit + 1)).fetchall()

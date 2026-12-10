@@ -67,6 +67,31 @@ class CommentWorkflowTests(unittest.TestCase):
         self.receiver = FeishuComments(self.config, self.cli)
         return self.receiver
 
+    def test_topic_comment_authors_share_document_and_readonly_thread(self):
+        from im_bridge.agent_base import AgentResult
+        from im_bridge.codex_client import CodexClient
+        self.config.agent.topic_routing = True
+        self.config.feishu.comments.authors.append("ou_second")
+        self.loop_receiver()
+        self.cli.answer.side_effect = self.fixture_answer
+        turns = [("comment1","source1","ou_owner","@codex 列出数据库扩容风险","c1"),
+                 ("comment2","source2","ou_second","@codex 数据库扩容风险复核","c1"),
+                 ("comment3","source3","ou_second","@codex 单独看看上线计划","c2")]
+        with patch.object(CodexClient,"read_only_answer") as execute:
+            for thread,source,user,body,native in turns:
+                self.comment.update(comment_id=thread,reply_list={"replies":[reply(source,user,body)]})
+                self.cli.replies.return_value = []
+                execute.return_value = AgentResult(True,text="公开答复",native_session_id=native)
+                self.assertTrue(self.receiver.receive(notice(comment_id=thread,reply_id=source,from_open_id=user)))
+                for _ in range(3):
+                    self.due()
+                    self.receiver.process_one()
+            self.assertEqual([c.kwargs["native"] for c in execute.call_args_list],["","c1",""])
+        conversations = self.receiver.store.conversations()
+        self.assertEqual(len(conversations), 1)
+        self.assertTrue(conversations[0]["chat_id"].endswith(":document"))
+        self.assertEqual([c.args[0].comment for c in self.cli.answer.call_args_list],[x[0] for x in turns])
+
     def test_loop_clarifies_comment_and_continues_same_authors_question_after_restart(self):
         from im_bridge.deepseek_provider import DeepSeekProvider
         from im_bridge.codex_client import CodexClient

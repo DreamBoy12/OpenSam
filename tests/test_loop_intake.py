@@ -69,6 +69,71 @@ class IntakeTests(unittest.TestCase):
     def group(self, text, key, actor="alice", chat="design"):
         return self.router.process(IncomingMessage("feishu", text, "text", chat, actor, platform_msg_id=key))
 
+    def test_topic_followup_reuses_codex_and_new_work_gets_another_thread(self):
+        self.cfg.agent.topic_routing = True
+        self.restart()
+        self.codex.side_effect = [
+            AgentResult(True,text="一、库存。二、物料。",native_session_id="risk-thread"),
+            AgentResult(True,text="物料明细",native_session_id="risk-thread"),
+            AgentResult(True,text="上线计划",native_session_id="release-thread"),
+        ]
+        with patch.object(DeepSeekProvider,"json_reply",return_value={"choice":0,"title":"上线计划"}):
+            self.send("@codex 列出排期的三条风险", "risk")
+            self.restart()
+            self.send("把第二条展开", "follow")
+            self.send("@codex 单独看看上线步骤", "new")
+        calls = self.codex.call_args_list
+        self.assertEqual([c.kwargs["session_ctx"].native_session_id for c in calls],["","risk-thread",""])
+        self.assertIn("物料",calls[1].args[0])
+        self.assertNotIn("物料",calls[2].args[0])
+        self.send("@codex 单独看看上线步骤", "new")
+        self.assertEqual(self.codex.call_count,3)
+
+    def test_builtin_sam_resumes_only_current_topic_after_restart(self):
+        self.cfg.agent.topic_routing = True
+        self.restart()
+        self.flash.return_value = {"content": "第一条是交付，第二条是橙色样品。"}
+        with patch.object(DeepSeekProvider, "json_reply", return_value={"choice": 0}):
+            self.send("请列出交付的两个注意事项", "sam1")
+            self.restart()
+            self.flash.return_value = {"content": "请在周五核对样品。"}
+            self.send("把第二条展开", "sam2")
+            self.assertIn("橙色样品", str(self.flash.call_args.args[1]))
+            self.send("单独看看下周的天气", "sam3")
+            self.assertNotIn("橙色样品", str(self.flash.call_args.args[1]))
+        self.codex.assert_not_called()
+
+    def test_topic_cannot_carry_previous_task_evidence_into_new_task(self):
+        self.cfg.agent.topic_routing = True
+        self.restart()
+        self.send("/task new alpha / first", "task1")
+        self.codex.return_value = AgentResult(True, text="旧任务专用素材", native_session_id="old-task")
+        self.send("@codex 列出排期风险", "old-risk")
+        self.send("/task new beta / second", "task2")
+        answer = self.send("把第二条展开", "other-risk")["text"]
+        self.assertIn("请引用", answer)
+        self.assertNotIn("旧任务专用素材", answer)
+        self.assertEqual(self.codex.call_count, 1)
+
+    def test_dingtalk_private_topic_resumes_http_after_restart(self):
+        self.cfg.agent.topic_routing = True
+        self.restart()
+        self.http.side_effect = [AgentResult(True, text="第二项是物料", native_session_id="http-risk"),
+                                 AgentResult(True, text="物料明细", native_session_id="http-risk"),
+                                 AgentResult(True, text="上线步骤", native_session_id="http-release")]
+        def ask(key, text):
+            return self.router.process(IncomingMessage("dingtalk", text, "text", "dm", "alice",
+                                                       is_direct=True, platform_msg_id=key))
+        with patch.object(DeepSeekProvider, "json_reply", return_value={"choice": 0}):
+            self.assertEqual(ask("a", "@writer 列出排期风险").text, "第二项是物料")
+            self.restart()
+            self.assertEqual(ask("b", "把第二条展开").text, "物料明细")
+            self.assertEqual(ask("c", "@writer 单独看看上线计划").text, "上线步骤")
+        self.assertEqual([c.kwargs["session_ctx"].native_session_id for c in self.http.call_args_list],
+                         ["", "http-risk", ""])
+        self.assertNotIn("物料", self.http.call_args_list[-1].args[0])
+        self.assertFalse(self.http.call_args_list[-1].kwargs["history"])
+
     def test_private_greeting_reaches_flash_as_the_only_user_message(self):
         self.flash.return_value = {"content": "你好呀！"}
         posted = self.client.post(f"/conversations/{self.cid}/messages?include_reply=true",

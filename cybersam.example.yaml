@@ -76,6 +76,7 @@ codex:
 
 agent:
   loop_enabled: true           # DeepSeek 接待图文、待办与长上下文记忆，整理需求后路由给已配置的 Agent。
+  topic_routing: true          # 同主题续接原执行者，新主题独立建立会话。
   type: "codex"                # 切换为 "http" 时关闭 loop_enabled 并填写 agent.http 段落
 
 server:

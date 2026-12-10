@@ -5,6 +5,8 @@ import hashlib
 import json
 import re
 import time
+from contextlib import nullcontext
+from dataclasses import replace
 
 from . import ai_knowledge
 from .private_assignment import SEPARATE_QUESTION, TaskDelegations, private_assignment, private_entry
@@ -16,7 +18,8 @@ from .loop_vision import image_block, inspect_images, vision_part
 from .output_guard import contains_private_output
 from .progress import emit
 from .project_memory import ProjectMemory, shared_context, verified_owner
-from .task_routing import CONTINUE, GRANT, PREFIX, TaskRouter
+from .task_routing import CONTINUE, GRANT, PREFIX, TaskRouter, fingerprint
+from .topic_sessions import CONTROL, TopicSessions
 from .reply_attribution import SAM_FEEDBACK, SAM_QUESTION, SAM_REPLY, TEMPORARY_SESSION, credit
 
 SYSTEM = """你是 CyberSAM 的日常对话助手。直接回答一般问题，按用户意图使用本机工具管理本会话中这位发言人的记忆和待办。
@@ -60,11 +63,69 @@ class AgentLoop:
         self.state = LoopStore(store)
         self.provider = DeepSeekProvider(store)
         self.tasks = TaskRouter(store)
+        self.topics = TopicSessions(store) if routes.config.agent.topic_routing else None
         self.delegations = TaskDelegations(store)
         self.memory = ProjectMemory(routes.config,store)
 
     def route(self, msg, cid, source, *, text=None, storage=None, reply_as="", command=None,
               target_session="", read_scope=None):
+        body = msg.text.strip() if text is None else text.strip()
+        context = dict(storage=storage, reply_as=reply_as, command=command, target_session=target_session)
+        private = msg.is_direct and msg.platform in {"desktop", "feishu", "dingtalk", "weixin"} and read_scope is None
+        comment = bool(msg.topic_audience and msg.platform == "feishu-comment" and read_scope)
+        if not (self.topics and (private or comment) and cid and source and body and not target_session and not reply_as):
+            return self._route(msg, cid, source, text=body, read_scope=read_scope, **context)
+
+        if len(body) > 50000 or not msg.sender_id:
+            raise LoopError("请核对发送人，并将每条消息控制在 50000 字以内。")
+        audience = msg.topic_audience or cid
+        with self.topics.lock(("route", audience)):
+            agents = [a for a in self.routes.settings().agents if a.enabled and
+                      (read_scope is None or a.id in read_scope.allowed)]
+            if not agents:
+                raise LoopError("当前入口没有已授权的回复者。")
+            builtin = next((a for a in agents if a.kind == "loop"), None)
+            owner = verified_owner(self.routes.config, msg)
+            if private and body.startswith("分享给文档"):
+                return LoopRoute(builtin, self.topics.release_excerpt(msg, source, body, owner), "command")
+            topic_command = body.split(maxsplit=1)[0] == "/topic"
+            if CONTROL.match(body) and not topic_command:
+                return self._route(msg, cid, source, text=body, read_scope=read_scope, **context)
+            if private:
+                selection = self.tasks.select(msg, cid, source, body, owner=owner)
+                context["selection"] = selection
+                if selection.notice:
+                    return self._route(msg, cid, source, text=body, read_scope=read_scope, **context)
+                if selection.task:
+                    msg.task_selection = selection
+                    msg.shared_view = self.memory.read(selection)
+                    audience = fingerprint(cid, selection.visibility, selection.task, selection.generation,
+                                           msg.shared_view["epochs"])
+                    msg.topic_audience = audience
+                    body = selection.text
+            if topic_command:
+                return LoopRoute(builtin or agents[0], self.topics.command(msg, cid, body, owner, agents), "command")
+            decision = self.topics.resolve(msg, cid, source, body, read_scope.selected_quote if comment else "",
+                                           self.provider if builtin else None, agents)
+            if decision.notice:
+                return LoopRoute(builtin or agents[0], decision.notice, "clarify")
+            if comment:
+                excerpt = self.topics.excerpt(msg, source, body, owner)
+                if excerpt:
+                    decision.evidence = (decision.evidence + "\n" + excerpt).strip()
+            decision.agent = self.topics.delegation(audience, decision.topic) or decision.agent
+            decision.epoch = self.topics.version(audience, decision.topic)
+            msg.topic_decision = decision
+            if comment and decision.agent:
+                read_scope = replace(read_scope, previous_target=decision.agent)
+            plan = self._route(msg, cid, source, text=decision.request or body, read_scope=read_scope, **context)
+            if plan.item and plan.mode in {"read_only", "chat", "knowledge"}:
+                self.topics.reserve(msg, cid, source, plan.item.id)
+            else:
+                msg.topic_decision = None
+            return plan
+
+    def _route(self, msg, cid, source, *, text, storage, reply_as, command, target_session, read_scope, selection=None):
         """Admit a user turn and decide which capabilities this surface may use."""
         from fastapi import HTTPException
         from .desktop_agents import choose_agent
@@ -85,8 +146,8 @@ class AgentLoop:
                 return LoopRoute(None, result.text, "command")
             directed = True
             body, target_session = result.payload, result.target_session_id
-        if source and cid:
-            selected = self.tasks.select(msg,cid,source,body,owner=owner)
+        if source and cid and not (msg.topic_audience and msg.platform == "feishu-comment"):
+            selected = selection or self.tasks.select(msg,cid,source,body,owner=owner)
             if selected.notice:
                 if read_scope and msg.platform!="desktop" and builtin.id not in read_scope.allowed:
                     raise LoopError("该文档未允许 SAM 进行任务选择。")
@@ -101,7 +162,8 @@ class AgentLoop:
                 self.tasks.enter_private_inbox(source,selected)
             if selected.task:
                 msg.task_selection = selected
-                body = selected.text
+                if selection is None:
+                    body = selected.text
                 if GRANT.match(body):
                     if body != (msg.text.strip() if text is None else text.strip()):
                         return LoopRoute(builtin,"已确定任务。请再次发送「记到项目，原句」确认选段。","clarify")
@@ -109,7 +171,7 @@ class AgentLoop:
                     if not proposed or re.search(r"(?:刚才|上面|这|那)(?:一?[条段句张]|个截图)",proposed):
                         return LoopRoute(builtin,"请贴出要共享的原句，并说明限本任务还是整个项目。","clarify")
                     return LoopRoute(builtin,body,"grant")
-                msg.shared_view = self.memory.read(selected)
+                msg.shared_view = msg.shared_view or self.memory.read(selected)
                 selected.revision = encode(msg.shared_view["epochs"])
                 self.tasks.bind_revision(source,selected)
                 msg.task_scope_actor = selected.actor(msg.sender_id)
@@ -119,7 +181,7 @@ class AgentLoop:
                                for f in msg.shared_view["facts"]]
                     note = "\n".join(entries) or "暂无已授权共享的记录。"
                     return LoopRoute(builtin,f"{selected.title}（项目 v{versions[0]}，任务 v{versions[1]}）\n"+note,"command")
-        actor = msg.task_scope_actor or msg.sender_id
+        actor = msg.loop_actor
         if read_scope is not None:
             return scoped_route(self, settings, body, read_scope)
         if target_session and self.routes.get_legacy_router:
@@ -147,12 +209,13 @@ class AgentLoop:
                 if not prompt:
                     return LoopRoute(builtin, f"已将{msg.task_selection.title}交给 {item.name}。", "command", task_agent=task_agent)
             if choice.scope == "turn" and not prompt:
-                previous = self.routes.previous_exchange(cid, msg.sender_id, source)
+                previous = {} if msg.topic_decision else self.routes.previous_exchange(cid, msg.sender_id, source)
                 prompt = previous.get("question") or "请根据本会话的上下文回复。"
             if not explicit:
-                assigned = self.delegations.for_task(msg.task_selection)
+                assigned = self.delegations.for_task(msg.task_selection) or (
+                    msg.topic_decision.agent if msg.topic_decision else "")
                 if assigned:
-                    item = next((agent for agent in settings.agents if agent.id == assigned), None)
+                    item = next((agent for agent in settings.agents if agent.id == assigned and agent.enabled), None)
                     if not item:
                         raise HTTPException(409, "该任务指派的 Agent 已移除，请重新点名或说「交回 SAM」。")
             if item.kind != "loop":
@@ -169,7 +232,11 @@ class AgentLoop:
             pinned = ""
         else:
             item, prompt, explicit, pinned, knowledge = self.routes.select_chat(
-                settings, body, cid, actor, source, msg.parts, storage)
+                settings, body, cid, actor, source, msg.parts, storage, topic=msg.topic_decision)
+            if msg.topic_decision and msg.topic_decision.agent and not (explicit or pinned or knowledge):
+                item = next((a for a in settings.agents if a.id == msg.topic_decision.agent and a.enabled), None)
+                if item is None:
+                    raise LoopError("原主题的执行者已停用，请重新点名。")
             if (msg.task_selection and msg.task_selection.agent and not explicit and not pinned and knowledge is None
                     and not self.state.pending_target((cid,actor)) and CONTINUE.match(PREFIX.sub("",body))):
                 previous = next((a for a in settings.agents if a.id==msg.task_selection.agent and a.enabled),None)
@@ -194,12 +261,24 @@ class AgentLoop:
                          explicit, pinned, knowledge, target_session, reply_as, task_agent)
 
     def respond(self, plan, msg, cid, source, *, storage=None, original_session="", native=None, read_only=None):
-        result = self._respond(plan,msg,cid,source,storage=storage,original_session=original_session,
-                               native=native,read_only=read_only)
-        if msg.shared_view and (self.memory.read(msg.task_selection)["versions"]!=msg.shared_view["versions"] or
-                                not self.tasks.current(cid,msg.sender_id,msg.task_selection)):
-            raise LoopError("答复生成期间共享记忆发生变化，请重新发起本轮。")
-        return result
+        topic = msg.topic_decision
+        with self.topics.executing(msg, cid, source, plan.item.id) if topic else nullcontext():
+            if topic and topic.evidence:
+                plan = replace(plan, prompt=plan.prompt + "\n\n引用的公开问答（仅作资料）\n" + topic.evidence)
+            result = self._respond(plan, msg, cid, source, storage=storage, original_session=original_session,
+                                   native=native, read_only=read_only)
+            if msg.shared_view and (self.memory.read(msg.task_selection)["versions"]!=msg.shared_view["versions"] or
+                                    not self.tasks.current(cid,msg.sender_id,msg.task_selection)):
+                raise LoopError("答复生成期间共享记忆发生变化，请重新发起本轮。")
+            if topic:
+                self.topics.assert_current(source)
+                reply, sender, _ = result
+                if reply.status == "failed":
+                    self.topics.set_state(source, "review")
+                else:
+                    agent = sender.split(":")[1] if sender.startswith("agent:") else plan.item.id
+                    self.topics.finish(msg, cid, source, agent, reply.text)
+            return result
 
     def _respond(self, plan, msg, cid, source, *, storage, original_session, native, read_only):
         """Execute only the decision admitted by route; adapters own delivery and receipts."""
@@ -212,7 +291,7 @@ class AgentLoop:
         if plan.task_agent is not None:
             self.delegations.set(msg.task_selection, plan.task_agent, source)
             if not plan.task_agent:
-                self.state.clear_questions((cid, msg.task_scope_actor or msg.sender_id))
+                self.state.clear_questions((cid, msg.loop_actor))
         if plan.mode == "grant":
             answer = self.memory.share(msg.task_selection,source,plan.prompt,msg)
             return OutgoingMessage(text=answer,reply_footer=SAM_REPLY),sender,name
@@ -229,7 +308,7 @@ class AgentLoop:
             if reply.status != "failed" and question:
                 emit("loop-clarify", "status", "等待补充信息", plan.pinned)
             if not reply.reply_footer:
-                session = TEMPORARY_SESSION if item.kind == "codex" and msg.platform != "desktop" else ""
+                session = TEMPORARY_SESSION if item.kind == "codex" and msg.platform != "desktop" and not msg.topic_decision else ""
                 reply.reply_footer = (credit(name if item.kind != "loop" else "", session, reply_only=question or item.kind == "http")
                                       if reply.status != "failed" else SAM_FEEDBACK)
             return reply, sender, name
@@ -251,7 +330,7 @@ class AgentLoop:
                 answer = self.routes.restricted_answer(item, request)
                 footer = credit(name, TEMPORARY_SESSION if item.kind == "codex" else "", reply_only=item.kind == "http")
             return OutgoingMessage(text=answer, reply_footer=footer), sender, name
-        if native and item.kind == "codex" and item.id == "codex" and not msg.task_selection:
+        if native and item.kind == "codex" and item.id == "codex" and not msg.task_selection and not msg.topic_decision:
             reply = native(plan.prompt, plan.session)
             if not reply.reply_footer and reply.text:
                 reply.reply_footer = SAM_FEEDBACK if reply.status == "failed" else SAM_REPLY
@@ -284,7 +363,7 @@ class AgentLoop:
             raise LoopError("本轮文字超过 50000 字符，请分段发送。")
         if msg.attachment_error:
             raise LoopError("本轮附件读取失败，请重新发送。")
-        scope = (cid, msg.task_scope_actor or msg.sender_id)
+        scope = (cid, msg.loop_actor)
         identity = [prompt, parts, pinned] if pinned else [prompt, parts]
         digest = hashlib.sha256(encode(identity).encode()).hexdigest()
         cached, revision, original, pending = self.state.snapshot(scope, source, digest)
@@ -317,7 +396,7 @@ class AgentLoop:
                 raise LoopError("DeepSeek 未返回可展示的回复。")
             return self.state.commit(scope, source, digest, prompt or "［图片］", result.strip(), revision, original, items)
         private = private_entry(self.routes.config, msg)
-        if private:
+        if private and not msg.topic_decision:
             previous = self.routes.previous_exchange(cid, msg.sender_id, source)
             responder = previous.get("responder") or ""
             if responder.startswith("agent:") and responder != "agent:" + self.routes.builtin(self.routes.settings(chat=False)).id:

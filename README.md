@@ -39,6 +39,7 @@ python3.13 -m venv .venv
 agent:
   type: codex
   loop_enabled: true
+  topic_routing: true
 session:
   enabled: true
 dingtalk:
@@ -78,6 +79,14 @@ open macos/dist/CyberSAM.app
 
 在「设置 → 外观」可以选择跟随系统、浅色或深色主题，并调整强调色。选择会自动保存。
 
+## DeepSeek 接待与主题续聊
+
+从 0.2.0 起，使用 Codex CLI 配置时，桌面和消息接收器默认启用顶层 SAM。SAM 使用 DeepSeek 接待消息，可以直接回答、追问，也可以把工作交给已启用的 Codex 或 HTTP Agent。每个安装使用自己的 DeepSeek 密钥。升级前若明确设置了 `agent.loop_enabled: false`，将它改成 `true` 并重启应用和接收器即可启用。
+
+在桌面或私聊中试试 `@codex 列出这个项目的三条上线风险`，再发「把第二条展开」。OpenSam 会把追问接回原主题和执行者。「单独看看回滚计划」会另开主题。一个窗口可以保留多个主题，指代不清时，SAM 会列出候选供选择。主题和执行端会话绑定保存在本地 SQLite 中，重启后仍可续聊。
+
+在已授权的飞书文档中，同一主题的评论可以跨评论串续接，回复回到发起提问的位置。可用 `/topic list` 查看主题编号。已核验的本人可用 `/topic assign 编号 Agent` 指定持续委托，`/topic reset 编号` 重建执行端会话，或用 `/topic isolate 编号` 隔离旧上下文。命令及配置说明见[会话路由](docs/im-bridge/session-routing.md#opensam-的主题会话)。
+
 ## 接入消息平台和项目文件
 
 在「设置 → 聊天权限」中选择「钉钉」或「飞书」，可以分别设置该平台的群聊和单聊规则。两个平台各自保存名单，使用 Codex、HTTP Agent 或内置 DeepSeek 接待时都能切换。
@@ -97,7 +106,7 @@ Python 后端的消息入口负责启动接收器，任务路由模块负责选�
 .venv/bin/python -m pytest -q tests/test_deepseek_loop.py tests/test_loop_intake.py tests/test_session_continuity.py
 ```
 
-运行 `.venv/bin/python -m pytest -q` 可检查完整测试集。首次发布在 Python 3.13.12 和 SQLite 3.51.3 上的结果为 492 项通过、5 项跳过、19 项失败。失败集中在三个仍使用完整版 Deep Agents 配置的附件测试类。
+运行 `.venv/bin/python -m pytest -q` 可检查完整测试集。0.2.0 在 Python 3.13 和 SQLite 3.51.3 上的结果为 509 项通过、5 项跳过、19 项失败。与 0.1.2 逐项对照，失败项均来自使用完整版 Deep Agents 的附件测试。
 
 ## 许可证
 

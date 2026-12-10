@@ -25,6 +25,7 @@ class ReadScope:
     has_image: bool = False
     default_id: str = ""
     image: CommentImage | None = None
+    selected_quote: str = ""
 
 
 @dataclass(frozen=True)

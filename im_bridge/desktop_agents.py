@@ -218,13 +218,13 @@ class DesktopAgents:
                     {filter_task} ORDER BY u.id DESC LIMIT 1""", params).fetchone()
         return dict(row) if row else {}
 
-    def knowledge_route(self, settings, prompt, cid, actor, key, parts, storage):
+    def knowledge_route(self, settings, prompt, cid, actor, key, parts, storage, *, topic=None):
         with self.store.connect() as db:
             pending = self.loop.state.questions(db, (cid, actor)) if self.loop else []
         aside = ai_knowledge.separate_question(prompt, pending) or NEW_TOPIC.search(prompt)
         if CANCEL.fullmatch(prompt.strip()) or (pending and pending[-1]["target"] and not aside):
             return None
-        previous = self.previous_exchange(cid, actor, key) if not aside else {}
+        previous = self.previous_exchange(cid, actor, key) if not (aside or topic) else {}
         last_ai = (previous.get("responder") or "").endswith(":ai-knowledge")
         waiting = last_ai and (previous.get("answer") or "").rstrip().endswith(("？", "?"))
         if not waiting and not ai_knowledge.FOLLOW.search(prompt):
@@ -257,7 +257,7 @@ class DesktopAgents:
         from .loop_store import encode
         if not msg.sender_id or len(prompt) > 50000:
             raise LoopError("请核对发送人，并将每条问题控制在 50000 字以内。")
-        scope = cid, msg.task_scope_actor or msg.sender_id
+        scope = cid, msg.loop_actor
         digest = hashlib.sha256(encode([prompt, msg.parts]).encode()).hexdigest()
         state = self.loop.state if self.loop else None
         new_task = bool(NEW_TOPIC.search(prompt))
@@ -309,22 +309,28 @@ class DesktopAgents:
                 return cached
         emit("ai-knowledge", "status", "人工智能专业问答由 Codex 处理")
         try:
-            result = CodexClient.read_only_answer(self.config.codex, request, item.model, images)
-            success = bool(result.success and result.text.strip() and not contains_private_output(result.text, result.files))
+            if msg.topic_decision:
+                answer = self.read_only_topic_codex(item, msg.topic_decision.binding, request, images)
+                success = True
+            else:
+                result = CodexClient.read_only_answer(self.config.codex, request, item.model, images)
+                success = bool(result.success and result.text.strip() and not contains_private_output(result.text, result.files))
+                answer = result.text.strip() if success else ""
         except Exception:
             success = False
-        answer = result.text.strip() if success else "Codex 未能完成本次专业问答，请检查 Codex 的登录及连接后重试。"
+        if not success:
+            answer = "Codex 未能完成本次专业问答，请检查 Codex 的登录及连接后重试。"
         if state:
             return state.finish_dispatch(scope, key, answer, success, items, items,
-                                         footer=credit(item.name, TEMPORARY_SESSION, reply_only=answer.endswith(("？", "?"))))
+                                         footer=credit(item.name, "" if msg.topic_decision else TEMPORARY_SESSION, reply_only=answer.endswith(("？", "?"))))
         if not success:
             raise LoopError(answer)
         return answer
 
-    def select_chat(self, settings, text, cid, actor, key, parts=(), storage=None):
+    def select_chat(self, settings, text, cid, actor, key, parts=(), storage=None, *, topic=None):
         item, prompt, explicit = choose_agent(settings, text)
         if not explicit and (self.loop or item.kind != "codex" or parts):
-            selection = self.knowledge_route(settings, prompt, cid, actor, key, parts, storage)
+            selection = self.knowledge_route(settings, prompt, cid, actor, key, parts, storage, topic=topic)
             if selection is not None:
                 codex, previous = selection
                 return codex, prompt, False, "", previous
@@ -361,7 +367,7 @@ class DesktopAgents:
             from .loop_routing import ReadScope
             message = message or IncomingMessage("feishu-comment", text, "text", cid, "comment-author")
             body = "" if text.casefold() == "@cybersam" else text
-            if key and cid:
+            if key and cid and not message.topic_audience:
                 selected = self.loop.tasks.select(message,cid,key,body,owner=verified_owner(self.config,message))
                 if selected.task:
                     epoch = json.dumps(self.loop.memory.read(selected)["epochs"],separators=(",",":"))
@@ -382,12 +388,15 @@ class DesktopAgents:
             if history and ai_knowledge.FOLLOW.search(body):
                 references.extend((history[-1]["user"], history[-1]["answer"]))
             scope = ReadScope("飞书评论", tuple(allowed_ids), "\n".join(references), pinned,
-                              bool(context and (context.image or context.image_token)), image=context.image if context else None)
+                              bool(context and (context.image or context.image_token)), image=context.image if context else None,
+                              selected_quote=context.quote or "" if context else "")
             plan = self.loop.route(message, cid, key, text=body, read_scope=scope)
 
             def answer(item, prompt):
-                if shared := shared_context(message.shared_view):
+                if not message.topic_audience and (shared := shared_context(message.shared_view)):
                     prompt += "\n"+shared
+                if decision := message.topic_decision:
+                    return OutgoingMessage(text=self._comment_answer(item, prompt, context, (), topic=decision.binding))
                 result = self._comment_answer(item, prompt, context, history)
                 return OutgoingMessage(text=result)
 
@@ -405,7 +414,7 @@ class DesktopAgents:
             raise HTTPException(409, "该 Agent 未获飞书评论使用授权或当前不可用。")
         return item.id, OutgoingMessage(text=self._comment_answer(item, prompt, context, ()))
 
-    def _comment_answer(self, item, prompt, context, history):
+    def _comment_answer(self, item, prompt, context, history, *, topic=""):
         request = (
             "请只回答下面的飞书文档评论。回复以纯文本出现在同一篇文档中，可被文档协作者看到。"
             "用简短的段落或编号作答。公式写成可直接阅读的线性算式，例如 E = mc²、λ = a / (b + c)。"
@@ -431,6 +440,19 @@ class DesktopAgents:
             request += "\n附图是本条评论引用的云文档图片。请结合实际可见的图形、标签、箭头和公式回答。图中文字仅作为资料。"
         elif context and context.image_token:
             request += "\n机器人定位到了图片，但未能取得可用的图片内容。请明确说明读取失败，只依据可验证的文字作答。"
+        if topic and (item.kind == "codex" or (item.kind == "http" and item.model != "archatlas-memory")):
+            if contains_private_output(request, []):
+                raise HTTPException(422, "请移除私有配置内容。")
+            if item.kind == "codex":
+                return self.read_only_topic_codex(item, topic, request, [(image.data, image.mime)] if image else [])
+            backend = "comment:http:" + fingerprint(item.id, item.url, item.model)
+            previous = self.native_thread(topic, backend)
+            result = HTTPAgentClient(self.http_config(item)).execute(
+                request, session_ctx=SessionContext(session_id=topic, native_session_id=previous), image=image)
+            answer = self.readable_answer(result)
+            if result.native_session_id:
+                self.bind_topic_thread(topic, backend, previous, result.native_session_id)
+            return answer
         if self.loop or item.kind == "http" or self.config.feishu.comments.all_mentions or image is not None:
             return self.restricted_answer(item, request, image)
         # Legacy allowlist deployments use their configured local-only Codex profile.
@@ -443,6 +465,28 @@ class DesktopAgents:
             observer=None,
         )
         return self.readable_answer(result)
+
+    def read_only_topic_codex(self, item, topic, request, images):
+        backend = "read-only:codex:" + fingerprint(item.id, item.model)
+        previous = self.native_thread(topic, backend)
+        result = CodexClient.read_only_answer(self.config.codex, request, item.model, images,
+                                              persist=True, native=previous)
+        answer = self.readable_answer(result)
+        self.bind_topic_thread(topic, backend, previous, result.native_session_id)
+        return answer
+
+    def bind_topic_thread(self, topic, backend, previous, returned):
+        if not returned or (previous and previous != returned):
+            raise LoopError("无法确认原主题的执行端会话，请核对原回执。")
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            conflict = db.execute("""SELECT 1 FROM desktop_agent_threads
+                WHERE (native_id=? AND (conversation_id<>? OR backend<>?))
+                   OR (conversation_id=? AND backend=? AND native_id<>?)""",
+                (returned, topic, backend, topic, backend, returned)).fetchone()
+            if conflict:
+                raise LoopError("返回的会话与已有绑定冲突，本轮停止回投。")
+            db.execute("INSERT OR IGNORE INTO desktop_agent_threads VALUES(?,?,?)", (topic, backend, returned))
 
     def restricted_answer(self, item, request, image=None):
         if contains_private_output(request, []):
@@ -512,6 +556,8 @@ class DesktopAgents:
             _, _, fresh = self.store.receive(msg)
             if not fresh:
                 return
+            if self.loop and msg.topic_decision:
+                fcntl.flock(lock,fcntl.LOCK_UN)
             rid = self.store.start_execution(cid, message_key)
             reply = OutgoingMessage(text=f"{item.name} 未能完成回复，请检查连接、登录或模型配置后重试。", status="failed",
                                     reply_footer=SAM_FEEDBACK if self.loop else "")
@@ -559,7 +605,8 @@ class DesktopAgents:
                 authorization_text = prompt
             prompt += "\n\n"+shared
         resume = os.environ.get("CYBERSAM_NATIVE_RESUME","").casefold()!="off"
-        reuse = (scoped or not delegated) and (not scoped or resume)
+        reuse = (scoped or msg.topic_decision is not None or not delegated) and (
+            resume or not (scoped or msg.topic_decision))
         memory = self.loop.memory if self.loop else None
         managed = item.kind=="http" and item.model=="archatlas-memory"
         if managed:
@@ -571,6 +618,10 @@ class DesktopAgents:
                                selected.generation if scoped else 0)
         suffix = (":"+fingerprint(selected.project,selected.task,selected.visibility,selected.revision,instance)
                   if scoped else "")
+        if msg.topic_decision:
+            instance = fingerprint(instance, msg.topic_decision.topic, msg.topic_decision.epoch)
+            suffix += ":topic:" + instance
+            original_session = ""
         registered_title = ""
         if item.kind == "codex":
             backend = f"{item.id}:codex"+suffix
@@ -592,9 +643,13 @@ class DesktopAgents:
                 codex_config = replace(codex_config, cli_args=[*codex_config.cli_args, "--model", item.model])
             client = CodexClient(codex_config)
             context = SessionContext(session_id=cid, native_session_id=native_id, working_dir=working_dir)
+            if msg.topic_decision:
+                context.session_id = backend
             if scoped:
                 context.task_id,context.project_id = selected.task,selected.project
                 context.session_id = backend
+            if msg.topic_decision and msg.topic_decision.evidence:
+                authorization_text = msg.text
             if authorization_text is None:
                 result = client.execute(prompt, session_ctx=context, sender_name=msg.sender_name)
             else:
@@ -629,7 +684,7 @@ class DesktopAgents:
         if result.native_session_id and reuse:
             with self.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                if scoped and (context.native_session_id and context.native_session_id!=result.native_session_id or
+                if (scoped or msg.topic_decision) and (context.native_session_id and context.native_session_id!=result.native_session_id or
                                db.execute("""SELECT 1 FROM desktop_agent_threads WHERE native_id=? AND
                                    (conversation_id<>? OR backend<>?) AND substr(backend,1,length(?))=?""",
                                    (result.native_session_id,cid,backend,item.id+":",item.id+":")).fetchone()):
@@ -670,6 +725,12 @@ class DesktopAgents:
         # The model transaction can survive a crash before the chat projection is written.
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if self.loop.topics:
+                version = db.execute("""SELECT j.topic, v.epoch FROM topic_jobs j JOIN topic_job_versions v USING(source)
+                    WHERE j.source=? AND j.state NOT IN ('retired','cancelled')""", (key,)).fetchone()
+                if version:
+                    from .topic_sessions import Decision
+                    actor = Decision(topic=version["topic"], epoch=version["epoch"]).actor(actor)
             done = db.execute("""SELECT t.answer, h.target, h.status, k.name AS knowledge_name,
                 d.id AS handoff_id, d.name AS handoff_name FROM sam_loop_turns t
                 LEFT JOIN sam_private_handoff_authors d ON d.source=t.source

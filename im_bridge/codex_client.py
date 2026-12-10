@@ -166,13 +166,17 @@ class CodexClient(AgentClient):
         return CodexClient.read_only_answer(config, prompt, model, images)
 
     @staticmethod
-    def read_only_answer(config, prompt, model, images=()):
-        """Answer a knowledge question in a fresh read-only CLI turn with supplied evidence."""
+    def read_only_answer(config, prompt, model, images=(), *, persist=False, native=""):
+        """Answer with a read-only CLI profile, optionally resuming a bound topic."""
         cmd = [config.cli_command, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
                "--strict-config", "--json", "-c", 'default_permissions="comment"',
                "-c", 'permissions.comment.filesystem={":root"="none",":workspace_roots"="read"}',
                "-c", "permissions.comment.network.enabled=false", "-c", "project_doc_max_bytes=0",
                "-c", "skills.include_instructions=false", "-c", 'web_search="disabled"']
+        if persist:
+            cmd.remove("--ephemeral")
+            if native:
+                cmd[2:2] = ["resume", native]
         for feature in ("shell_tool", "unified_exec", "plugins", "apps", "multi_agent", "memories"):
             cmd.extend(["--disable", feature])
         if model:
@@ -186,8 +190,8 @@ class CodexClient(AgentClient):
             cmd.extend(["--", prompt])
             result = run_codex(cmd, cwd=directory, timeout=min(config.cli_timeout, 120),
                                env={**os.environ, **config.cli_env})
-        _, text = CodexClient._parse_jsonl(result.stdout)
-        return AgentResult(result.protocol_terminal == "completed", text=text)
+        thread, text = CodexClient._parse_jsonl(result.stdout)
+        return AgentResult(result.protocol_terminal == "completed", text=text, native_session_id=thread if persist else "")
 
     def execute_engineering(self, prompt: str, *, authorization_text: str,
                             file_paths: list[str], session_ctx: SessionContext,

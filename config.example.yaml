@@ -75,7 +75,9 @@ codex:
 
 agent:
   type: "codex"
-  # For cloud deployment: type: "http" or "opencode"
+  loop_enabled: true           # DeepSeek receives requests and delegates to configured agents.
+  topic_routing: true          # Keep separate conversations for each topic and responder.
+  # For a direct HTTP backend set type to "http" or "opencode" and loop_enabled to false.
   http:
     name: "open-code-agent"
     base_url: ""

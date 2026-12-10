@@ -174,6 +174,7 @@ class AgentConfig:
     http: AgentHTTPConfig = field(default_factory=AgentHTTPConfig)
     deepagents: DeepAgentsConfig = field(default_factory=DeepAgentsConfig)
     loop_enabled: bool = False
+    topic_routing: bool = False
 
 
 @dataclass
@@ -449,14 +450,17 @@ def load_config(config_path: str | Path | None = None, *, resolve_credentials: b
         required=isinstance(agent_type, str) and agent_type.lower() == "deepagents",
     )
     cli_profile = isinstance(agent_type, str) and agent_type.lower() == "codex" and config.codex.mode == "cli"
-    native_loop = os.environ.get("CYBERSAM_AGENT_LOOP") == "1"
-    loop_enabled = ag_raw.get("loop_enabled", native_loop)
+    loop_enabled = ag_raw.get("loop_enabled", cli_profile)
     if type(loop_enabled) is not bool:
         raise ValueError("agent.loop_enabled must be a boolean")
-    if (native_loop or loop_enabled) and not cli_profile:
+    if loop_enabled and not cli_profile:
         raise LoopProfileError("CyberSAM Agent Loop 需要 Codex CLI 配置，请使用 agent.type=codex 和 codex.mode=cli。")
+    topic_routing = ag_raw.get("topic_routing", loop_enabled)
+    if type(topic_routing) is not bool:
+        raise ValueError("agent.topic_routing must be a boolean")
     config.agent = AgentConfig(
-        loop_enabled=native_loop or loop_enabled,
+        topic_routing=loop_enabled and topic_routing,
+        loop_enabled=loop_enabled,
         type=agent_type,
         http=AgentHTTPConfig(
             name=http_raw.get("name", "http-agent"),

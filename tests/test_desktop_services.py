@@ -33,7 +33,7 @@ def until(read, condition, timeout=7):
 
 class ManagedDesktopTests(unittest.TestCase):
     def test_new_deepseek_key_supersedes_inflight_model_check(self):
-        self.config["agent"] = {"type": "codex", "loop_enabled": True}
+        del self.config["agent"]  # The standard Codex CLI profile starts the DeepSeek service by default.
         started, release = threading.Event(), threading.Event()
         checked = []
 
@@ -68,7 +68,7 @@ class ManagedDesktopTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.file = self.root / "desktop.yml"
-        self.config = {"dingtalk": {"enabled": False}, "feishu": {"enabled": False},
+        self.config = {"dingtalk": {"enabled": False}, "feishu": {"enabled": False}, "agent": {"loop_enabled": False},
                        "session": {"db_path": str(self.root / "session.db")}, "desktop": {}}
 
     def app(self):

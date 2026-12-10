@@ -54,6 +54,14 @@ class IncomingMessage:
     task_selection: Any = field(default=None, repr=False)
     shared_view: dict = field(default_factory=dict, repr=False)
     task_scope_actor: str = ""
+    topic_decision: Any = field(default=None, repr=False)
+    topic_audience: str = ""
+    topic_lane: str = ""
+
+    @property
+    def loop_actor(self):
+        actor = self.task_scope_actor or self.sender_id
+        return self.topic_decision.actor(actor) if self.topic_decision else actor
 
 
 @dataclass
@@ -219,6 +227,9 @@ class MessageRouter:
         # Legacy backends keep their execution serialization. Deep Agents owns
         # only a conversation lock; the background engineer owns the global slot.
         legacy = self.config.agent.type.lower() != "deepagents"
+        private_topic = bool(self.agent_routing and self.agent_routing.loop and self.agent_routing.loop.topics
+                             and msg.platform=="feishu" and msg.is_direct and not target_session_id)
+        legacy = legacy and not private_topic
         lock_context = (self.desktop_store.path.with_suffix(".execution.lock").open("a")
                         if legacy else nullcontext())
         with lock_context as lock:

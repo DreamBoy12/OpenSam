@@ -6,7 +6,7 @@ CyberSAM 是面向单工作空间多 Agent 协同的本地个人助手 App，支
 
 ## SAM 日常对话
 
-从 v1.40.0 候选起，读完回复后可在末行核对谁参与处理。例如 `[本任务由 Sam 加 Codex：「登录改造」处理完成]` 表示 SAM 接待，Codex 在对应会话中返回结果。单独作答显示 Sam，追问和执行异常分别显示当前状态。只读 Codex 问答与评论标为临时会话。桌面复制、Markdown 附件和发送到 IM 的末行使用同一份执行记录。
+从 v1.40.0 候选起，读完回复后可在末行核对谁参与处理。例如 `[本任务由 Sam 加 Codex：「登录改造」处理完成]` 表示 SAM 接待，Codex 在对应会话中返回结果。单独作答显示 Sam，追问和执行异常分别显示当前状态。OpenSam 0.2.0 开启主题路由后，只读 Codex 问答和评论可以在同一主题复用只读会话。独立的单次问答标为临时会话。桌面复制、Markdown 附件和发送到 IM 的末行使用同一份执行记录。
 
 从 v1.35.0 起，原生 App 打开已有 Codex CLI 配置时，默认由内置 SAM 接待桌面聊天和已启用的 IM。v1.42.2 在「设置 → DeepSeek API」填写或更换密钥，点击「保存并检查」。也可从服务管理、SAM 详情或 DeepSeek 启动异常提示进入。保存后输入框会清空，页面仅显示凭据状态和账户模型检查结果。真实密钥由 macOS 本机钥匙串加密保管，状态目录只保存引用标记。旧版在「设置 → Agent → SAM」填写的明文密钥，会在首次使用时迁移。钥匙串锁定或两处凭据不一致时，按提示解锁或重新保存。没有本机配置时也可通过控制进程的 `DEEPSEEK_API_KEY` 提供凭据。
 
@@ -18,7 +18,7 @@ CyberSAM 是面向单工作空间多 Agent 协同的本地个人助手 App，支
 - 在「设置 → Agent」选中一个下游 Agent，可填写「擅长的任务」帮助 SAM 按职责分发。点名时沿用所选目标。同一群的成员分别保存自己的澄清信息。遇到没有执行回执的派单，可以先在目标 Agent 核对状态。
 - 在本机或已接入 IM 里使用 `@codex` 等点名已配置的回复者。v1.39.0 将飞书云文档评论、会话指令、定向消息和飞书历史的本机续问也送入同一个 Agent Loop。评论只在 `feishu.comments.agents` 指定的范围选择回复者。若已授权内置 SAM，可用它只读理解评论文字和选区图片。名单只含 Codex 时，由 Loop 追问或转交只读 Codex。划词答复和追问回到原线程。全范围模式的全文答复在同一文档另发并提及作者，名单模式的全文答复保存在本机。补充信息时，在原线程或机器人已发出的全文答复下再次提及机器人。桌面里的“本机续问”继续使用只读 Codex，答复留在桌面。钉钉沿用已有账号、群和私聊准入规则。
 - 「设置 → Agent → SAM → 绑定微信」可扫码绑定本人微信 iLink 私聊，按手机提示输入配对数字。绑定成功后 App 托管接收进程，处理文字、图片和回复。微信账号授权与模型密钥分别配置。
-- 独立运行接收器时，在它的 YAML 配置中填写 `agent.loop_enabled: true`。CyberSAM 原生 App 和它托管的接收器始终启用统一入口，并在启动时校验 Codex CLI 路由配置。独立运行的通用 SAM 接收器仍按自身配置启动。
+- 从 OpenSam 0.2.0 起，桌面与独立接收器都读取自己的 YAML 配置。Codex CLI 模式默认启用 DeepSeek 接待和主题续聊。可用 `agent.topic_routing: false` 单独关闭主题分流，或用 `agent.loop_enabled: false` 切回直接执行。
 
 模型能力见 [DeepSeek 视觉接口](https://api-docs.deepseek.com/guides/vision/)和[模型表](https://api-docs.deepseek.com/quick_start/pricing/)。个人微信采用[腾讯 iLink 协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md)。
 

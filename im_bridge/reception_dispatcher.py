@@ -109,6 +109,9 @@ def dispatch_reply(router, message, deliver, *, on_accepted=None):
         if not isinstance(getattr(router, "dispatcher", None), ReceptionDispatcher) or message_allowed(router, message):
             deliver(reply)
     dispatcher = getattr(router, "dispatcher", None)
+    if (isinstance(dispatcher,ReceptionDispatcher) and message.platform=="feishu" and message.is_direct
+            and router.config.agent.topic_routing and router.config.agent.loop_enabled and message.platform_msg_id):
+        return dispatcher.submit((message.chat_id,message.platform_msg_id),process)
     if router.config.agent.type.lower() != "deepagents" or not isinstance(dispatcher, ReceptionDispatcher):
         return process()
     message = admit_message(router, message, on_accepted=on_accepted)
