@@ -61,10 +61,7 @@ P6 取消幂等沿用 `agent_events` 的稳定 event ID，没有增加 schema �
 
 `GET /capabilities` 返回 `history_contract=paged-v1`。以 `GET /conversations/page` 打开列表，默认 50 条，最大 100 条。下一页同时传入上一页末项的 `before_time` 和 `before_id`。服务支持关键字 `q` 和来源 `source=all|desktop|group|direct`，返回 `items`、`has_more`、各来源的全局 `counts`。原列表及消息页接口继续可用。
 
-
 v1.25.0 的桌面列表和分页结果在 `title` 返回可读标题。搜索支持该标题、保留的原始标题及 `chat_id`，会话 ID 和分页游标沿用原字段。
-
-v1.26.0 的 `GET /conversations/{cid}/document-link` 沿用桌面令牌鉴权。根据已保存评论的文档标识查询飞书元数据，并返回 `url`。普通会话返回 404，查不到有效地址时返回 502。客户端可按历史中的 Docx 标识打开飞书默认地址。
 
 v1.27.0 的消息页和历史增量为用户消息提供可选展示字段 `sender_display_name`，原发送者字段仍可用于定位身份。旧版 `files` 图像记录由客户端按原本地文件读取，结构化附件沿用已有的预览和原图接口。
 
