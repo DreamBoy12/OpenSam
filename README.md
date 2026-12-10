@@ -1,6 +1,6 @@
 # OpenSam
 
-OpenSam 是 CyberSAM 的开源版本，把 macOS 桌面聊天和飞书、钉钉、微信消息接到同一个本地工作区。你可以让内置的 Sam 帮你整理需求，也可以直接点名本机 Codex 或已配置的 HTTP Agent。Python 后端负责收发消息、分派任务和保存会话，桌面客户端使用 SwiftUI。
+OpenSam 是 CyberSAM 的开源版本，把 macOS 桌面聊天和飞书、钉钉、微信消息接到同一个本地工作区。你可以让内置的 Sam 帮你整理需求，也可以直接点名本机 Codex、DeepSeek Harness、TRAE 个人版或已配置的 HTTP Agent。Python 后端负责收发消息、分派任务和保存会话，桌面客户端使用 SwiftUI。
 
 [GitHub 仓库](https://github.com/DreamBoy12/OpenSam) · [Gitee 仓库](https://gitee.com/dreamboy0909/OpenSam) · [Apache-2.0 许可证](LICENSE)
 
@@ -26,7 +26,7 @@ OpenSam 是 CyberSAM 的开源版本，把 macOS 桌面聊天和飞书、钉钉�
 | 钉钉私聊、钉钉群聊 | 企业机器人分别使用私聊和群聊设置。 |
 | 钉钉群内本人待回 | 匹配已配置的个人账号、群与待回复事件后，使用本行规则代本人回复。 |
 
-四列分别为 **SAM、Codex、DeepSeek Harness、TRAE 个人版**。SAM 使用本机 DeepSeek API 配置，Codex 使用安装者已登录的 Codex CLI。要接入后两者，在「设置 → Agent」点击对应的添加按钮，填写自己的兼容 HTTP 桥的完整请求地址、网关接受的模型 ID，以及需要时的凭据环境变量名。保存并启用连接后，即可在矩阵中选择。采用独立飞书接收器时，飞书私聊和群聊读取该接收器配置及其数据库中的 Agent。
+四列分别为 **SAM、Codex、DeepSeek Harness、TRAE 个人版**。SAM 使用本机 DeepSeek API 配置，Codex 使用安装者已登录的 Codex CLI。在「设置 → 配置引导」可选择本机客户端或填写自己的兼容 HTTP 接口。保存后在矩阵中设置各入口允许使用的 Agent。采用独立飞书接收器时，飞书私聊和群聊读取该接收器配置及其数据库中的 Agent。
 
 ## 快速开始
 
@@ -87,8 +87,17 @@ open macos/dist/CyberSAM.app
 ```
 
 1. 打开「设置 → 连接设置」，确认项目目录为本仓库，Python 为本仓库的 `.venv/bin/python`，配置文件为刚保存的 `config.yaml`，然后点击「连接本地服务」。
-2. 在「设置 → DeepSeek API」填入自己的密钥，点击「保存并检查」。桌面将密钥保存在 macOS 钥匙串，命令行运行后端时也可以用环境变量 `DEEPSEEK_API_KEY`。回到聊天页，发送「帮我把准备发布这件事拆成三个待办」即可体验接待流程。
-3. 想使用 `@codex` 时，先在这台机器上安装 Codex CLI 并完成登录。其他执行端可以在「设置 → Agent」中登记 HTTP 服务地址和别名。
+2. 打开「设置 → 项目工作区」，选择 Agent 实际处理任务的文件夹。聊天窗口顶部也能切换。选择立即用于后续项目任务，重启后保留。各项目共用一套 Agent 配置。远程 HTTP 接口不会收到本机工作目录。
+3. 打开「设置 → 配置引导」，选择组件，修改后点击「保存并检测连接」。也可点击「仅保存配置」，稍后再检测。SAM 检查模型列表，其余三个组件会发送一条简短的测试请求。
+
+| 组件 | 在 App 内配置 |
+| --- | --- |
+| SAM | 填写兼容 Chat Completions 的完整地址、接待模型、推理模型和 API Key。自定义接口使用独立的钥匙串项目。官方接口兼容原先的凭据和环境变量 `DEEPSEEK_API_KEY`。 |
+| Codex | 使用一个已登录的 CLI。可以指定程序、账号目录和模型，留空沿用安装配置。 |
+| DeepSeek Harness | 选「本机客户端」，安装并登录 DeepSeek Harness，按需指定客户端和 CLI profile。OpenSam 用该 profile 在项目目录以只读方式运行任务。 |
+| TRAE 个人版 | 选「本机客户端」，登录 TRAE，在 Agent 窗口打开选定的项目。点击「授权桌面助手」授予 macOS 辅助功能权限。检测或派单时 OpenSam 会在项目的 `.trae/hooks.json` 登记回传 Hook，并保留现有 Hook。 |
+
+DeepSeek Harness 和 TRAE 也可选「兼容 HTTP 接口」，填写完整地址、模型和可选的 API Key。钥匙串按 Agent 和请求地址区分凭据。切换地址后需为新地址填写自己的密钥。桌面与 IM 接收器共用同一会话数据库时，都会读取已保存的组件设置。
 
 单击聊天侧栏的圆形头像，或打开「设置 → 外观」，可以修改助手名称，并从本机选择 PNG、JPEG、HEIC 或 WebP 图片作为头像。修改会立即显示在侧栏和新对话欢迎页，并保存在当前 Mac 上。移除图片后会显示名称缩写，清空名称可恢复默认名称。双击侧栏头像仍可新建对话，聊天中可继续用 `@sam` 点名内置助手。
 

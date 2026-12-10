@@ -68,5 +68,15 @@ if config := os.environ.get("HARNESS_APP_CONFIG"):
 with open(path, "wb") as stream:
     plistlib.dump(info, stream)
 PY
+helper="$APP/Contents/Helpers/OpenSam TRAE Bridge.app"
+mkdir -p "$helper/Contents/MacOS"
+/usr/bin/python3 - "$helper/Contents/Info.plist" <<'PY'
+from pathlib import Path
+import plistlib,sys
+Path(sys.argv[1]).write_bytes(plistlib.dumps(dict(CFBundleIdentifier="local.opensam.trae-bridge",CFBundleName="OpenSam TRAE Bridge",CFBundleExecutable="OpenSamTRAEBridge",CFBundlePackageType="APPL",CFBundleVersion="1",LSUIElement=True)))
+PY
+swiftc -O "$ROOT/macos/TraeBridge/main.swift" "$ROOT/macos/TraeBridge/ProjectApproval.swift" -o "$helper/Contents/MacOS/OpenSamTRAEBridge"
+codesign --force --sign "-" "$helper"
+
 codesign --force --sign - "$APP"
 echo "$APP"

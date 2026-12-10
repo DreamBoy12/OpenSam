@@ -22,6 +22,9 @@ class DesktopStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS opensam_sam_connection (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS cybersam_project_workspace (
+                    id INTEGER PRIMARY KEY CHECK(id=1), path TEXT NOT NULL, revision INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS document_history_members(
                     member TEXT PRIMARY KEY, document TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS document_history_group ON document_history_members(document);

@@ -2,7 +2,7 @@ import Foundation
 import Combine
 
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case chat, appearance, permissions, connection, agents, entryAgents, deepSeek, externalServices, documentWatch, service, detail
+    case chat, appearance, permissions, connection, projectWorkspace, setup, agents, entryAgents, deepSeek, externalServices, documentWatch, service, detail
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -10,6 +10,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .appearance: return "外观"
         case .permissions: return "聊天权限"
         case .connection: return "连接设置"
+        case .projectWorkspace: return "项目工作区"
+        case .setup: return "配置引导"
         case .agents: return "Agent"
         case .entryAgents: return "入口与 Agent"
         case .deepSeek: return "DeepSeek API"
@@ -25,6 +27,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .appearance: return "circle.lefthalf.filled"
         case .permissions: return "slider.horizontal.3"
         case .connection: return "link"
+        case .projectWorkspace: return "folder"
+        case .setup: return "puzzlepiece"
         case .agents: return "person.2"
         case .entryAgents: return "square.grid.3x3"
         case .deepSeek: return "key"
@@ -55,7 +59,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     func toggle() { if isPresented { select(.chat) } else { open() } }
     func select(_ destination: SettingsPage) {
         guard destination != page, !isBusy else { return }
-        if page == .permissions || (hasUnsavedChanges && [.agents, .documentWatch].contains(page)) {
+        if page == .permissions || (hasUnsavedChanges && [.agents, .documentWatch, .setup, .deepSeek].contains(page)) {
             requested = destination
         } else {
             move(to: destination)

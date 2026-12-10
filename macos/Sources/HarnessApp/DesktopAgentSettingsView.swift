@@ -180,11 +180,14 @@ struct DesktopAgentSettingsView: View {
                     }
                     GridRow {
                         Text("连接方式")
-                        GlassMenuPicker(label: "连接方式", options: ["codex", "http"], selection: field(item, \.kind)) {
-                            $0 == "codex" ? "Codex CLI" : "兼容 HTTP"
-                        }
+                        Text(item.kind == "codex" ? "Codex CLI" : (item.native ?? "").isEmpty ? "兼容 HTTP" : "本机客户端")
                     }
-                    if item.kind == "http" {
+                    if !(item.native ?? "").isEmpty {
+                        GridRow {
+                            Text("程序配置")
+                            Button("打开配置引导") { navigation.select(.setup) }
+                        }
+                    } else if item.kind == "http" {
                         GridRow {
                             Text("请求地址")
                             GlassTextField(prompt: "https://…/v1/chat/completions", text: field(item, \.url), label: "请求地址")

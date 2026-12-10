@@ -80,9 +80,11 @@ class CodexClient(AgentClient):
     def __init__(self, config: CodexConfig):
         self.config = config
         self._working_dir = config.cli_working_dir or str(Path.cwd())
-        Path(self._working_dir).mkdir(parents=True, exist_ok=True)
-        self._project_context = _load_project_context()
-        self._approver_name = WorkspaceAccessPolicy().settings.approver_name
+        if not config.project_workspace:
+            Path(self._working_dir).mkdir(parents=True, exist_ok=True)
+        self._project_context = "" if config.project_workspace else _load_project_context()
+        self._policy = WorkspaceAccessPolicy(project=Path(config.project_workspace)) if config.project_workspace else WorkspaceAccessPolicy()
+        self._approver_name = self._policy.settings.approver_name
         # Confirmation gate: track pending modifications per session
         # Maps session_id -> description of pending action
         self._pending_confirmations: dict[str, str] = {}
@@ -294,7 +296,12 @@ class CodexClient(AgentClient):
             env.pop(name, None)
 
         working_dir = self._working_dir
-        if session_ctx and session_ctx.working_dir:
+        if self.config.project_workspace:
+            path = Path(self.config.project_workspace)
+            if not path.is_dir() or path.resolve() != path:
+                return AgentResult(False, error="项目工作区已移动或无法读取，请重新选择。")
+            working_dir = str(path)
+        elif session_ctx and session_ctx.working_dir:
             working_dir = session_ctx.working_dir
             if strict:
                 if not Path(working_dir).is_dir():
@@ -484,14 +491,13 @@ class CodexClient(AgentClient):
         "NORMAL": "",
     }
 
-    @classmethod
-    def _check_access(cls, text: str) -> str | None:
+    def _check_access(self, text: str) -> str | None:
         """Pre-check explicit message paths; not an OS-level read sandbox."""
-        return WorkspaceAccessPolicy().check_message(text)
+        return self._policy.check_message(text)
 
     def _build_prompt(self, text: str, file_paths: list[str],
                       mode: str = "NORMAL", reply_as: str = "") -> str:
-        policy = WorkspaceAccessPolicy()
+        policy = self._policy
         sys_prompt = policy.settings.system_prompt or self._SYSTEM_PROMPT
         if reply_as:
             from .agent_base import personal_reply_instructions

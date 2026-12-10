@@ -206,6 +206,13 @@ struct WorkspaceView: View {
                 Text(model.selected?.displayTitle ?? "新对话").font(.system(size: 13, weight: .medium)).lineLimit(1)
                 Text(model.selected?.source ?? "本机").font(.caption).foregroundStyle(.secondary)
                 Spacer()
+                if model.isCyberSAM && model.connected {
+                    let path = model.projectWorkspace?.path ?? ""
+                    Button { navigation.select(.projectWorkspace) } label: {
+                        Label(path.isEmpty ? "选择工作区" : URL(fileURLWithPath: path).lastPathComponent, systemImage: "folder")
+                            .lineLimit(1).truncationMode(.middle)
+                    }.help(path.isEmpty ? "设置项目工作区" : path)
+                }
                 if model.selected != nil {
                     Button {
                         panels.present(dismissOnOutsideTap: true) { close in
@@ -1114,9 +1121,9 @@ struct ConnectionView: View {
             else { HStack(spacing: 12) { StatusBadge(indicator: model.connecting ? .booting : model.error != nil ? .error : .listening, diameter: 48, animated: model.connecting); Text("连接本地 SAM").font(.title.weight(.semibold)) } }
             Text("选择 Bridge 项目和 Python 环境。连接后可以管理 IM 服务、查看记录，并在这里续聊。").foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 12) {
-                Text("项目目录").font(.headline)
+                Text("Bridge 程序目录").font(.headline)
                 HStack {
-                    GlassTextField(prompt: "包含 im_bridge 的目录", text: $model.workspace, label: "项目目录")
+                    GlassTextField(prompt: "包含 im_bridge 的目录", text: $model.workspace, label: "Bridge 程序目录")
                     Button("选择…") {
                         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
                         if panel.runModal() == .OK, let url = panel.url { model.workspace = url.path }

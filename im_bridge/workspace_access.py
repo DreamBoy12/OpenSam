@@ -30,8 +30,9 @@ FILESYSTEM_ROOTS = {
 }
 
 class WorkspaceAccessPolicy:
-    def __init__(self, root: Path = WORKSPACE_ROOT):
+    def __init__(self, root: Path = WORKSPACE_ROOT, *, project: Path | None = None):
         self.root = root.resolve()
+        self.project = project
         self.codespace = self.root / "codespace"
         self.settings = load_workspace_settings(self.root)
         self.project_groups = tuple(self.settings.projects)
@@ -50,6 +51,8 @@ class WorkspaceAccessPolicy:
 
     def canonical_path(self, value: str) -> Path:
         path = Path(value).expanduser()
+        if self.project:
+            return (self.project / path).resolve()
         if not path.is_absolute():
             # Accept familiar project-relative paths as well as central paths.
             if path.parts and path.parts[0] in self.project_groups:
@@ -84,6 +87,14 @@ class WorkspaceAccessPolicy:
                 return False
         except (OSError, RuntimeError, ValueError):
             return False
+
+        if self.project:
+            if not self._within(path, self.project):
+                return False
+            # The service repository retains its own protected files even when
+            # the operator selects a containing project directory.
+            if not self._within(path, self.root):
+                return True
 
         # Check workspace policy before temporary files: tests/installations
         # may themselves live in /tmp, which must not bypass the allowlist.
@@ -148,6 +159,9 @@ class WorkspaceAccessPolicy:
         return None
 
     def prompt_context(self) -> str:
+        if self.project:
+            return (f"\n当前项目工作区：{self.project}\n从此目录解释相对路径。"
+                    "按任务读取项目自己的 README 和 AGENTS，遵守本轮只读权限、敏感文件限制和项目约定。\n")
         return (
             f"\n【本地工作区读取范围；不构成修改或发布授权】\n"
             f"中央仓库：{self.root}\n"

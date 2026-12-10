@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import unicodedata
 from dataclasses import replace
 from typing import Literal
@@ -15,6 +16,10 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .project_workspace import workspace_choice
+from pathlib import Path
+from .native_clients import APPS, application, execute_native
+from .component_setup import key_store, sam_connection
 from .entry_permissions import EntryPermissions
 from .agent_base import SessionContext, personal_reply_instructions
 from . import ai_knowledge
@@ -42,6 +47,11 @@ class DesktopAgent(BaseModel):
     url: str = Field(default="", max_length=512)
     model: str = Field(default="", max_length=160)
     responsibility: str = Field(default="", max_length=320)
+    native: Literal["", "deepseek-harness", "trae-personal"] = ""
+    program: str = Field(default="", max_length=4096)
+    directory: str = Field(default="", max_length=4096)
+    profile: str = Field(default="", pattern=r"^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,159})?$")
+    saved_key: bool = False
     key_env: str = Field(default="", pattern=r"^(?:[A-Za-z_][A-Za-z0-9_]{0,119})?$")
 
     @field_validator("name", "model", "responsibility")
@@ -85,43 +95,62 @@ class DesktopAgents:
                 db.execute("CREATE TABLE IF NOT EXISTS sam_loop_preference (id INTEGER PRIMARY KEY, use_loop INTEGER NOT NULL)")
 
     @staticmethod
-    def builtin(settings):
+    def builtin(settings, enabled=True):
         occupied = {normalized(value) for agent in settings.agents for value in (agent.name, agent.id, agent.alias)}
         suffix = ""
         while normalized("SAM" + suffix) in occupied or "sam-loop" + suffix in occupied:
             suffix = str(int(suffix or 0) + 1)
-        return DesktopAgent(id="sam-loop" + suffix, name="SAM" + suffix, alias="sam" + suffix, kind="loop")
+        return DesktopAgent(id="sam-loop" + suffix, name="SAM" + suffix, alias="sam" + suffix, kind="loop", enabled=enabled)
 
     def settings(self, *, chat=True):
         with self.store.connect() as db:
             settings = AgentSettings.model_validate_json(db.execute(
                 "SELECT body FROM desktop_agent_settings WHERE id=1").fetchone()["body"])
+            codexes = [a for a in settings.agents if a.kind == "codex"]
+            if len(codexes) > 1:
+                primary = next((a for a in codexes if a.id == "codex"), codexes[0])
+                settings.agents = [a for a in settings.agents if a.kind != "codex" or a == primary]
+                if settings.default_id in {a.id for a in codexes}:
+                    settings.default_id = primary.id
             if self.loop and chat:
-                builtin = self.builtin(settings)
+                builtin = self.builtin(settings, sam_connection(self.store, db).enabled)
                 row = db.execute("SELECT use_loop FROM sam_loop_preference WHERE id=1").fetchone()
-                if row is None or row[0]:
+                if builtin.enabled and (row is None or row[0]):
                     settings.default_id = builtin.id
                 settings.agents.insert(0, builtin)
             return self.permissions.apply(settings)
 
-    def save(self, proposed):
+    def save(self, proposed, *, credential=None):
         agents = {item.id: item for item in proposed.agents}
         if len(agents) != len(proposed.agents):
             raise HTTPException(422, "Agent ID 重复。")
         default = agents.get(proposed.default_id)
         if not default or not default.enabled:
             raise HTTPException(422, "请从已启用的 Agent 中选择默认回复者。")
+        if sum(item.kind == "codex" for item in proposed.agents) > 1:
+            raise HTTPException(422, "OpenSam 只支持一个 Codex。")
+        previous_items = {a.id: a for a in self.settings(chat=False).agents}
         names = {}
         for item in proposed.agents:
+            old = previous_items.get(item.id)
+            if old and old.kind == item.kind:
+                for field in ("native", "program", "directory", "profile", "saved_key"):
+                    if field not in item.model_fields_set:
+                        setattr(item, field, getattr(old, field))
             for name in (item.name, item.alias):
                 key = normalized(name)
                 if key in names and names[key] != item.id:
                     raise HTTPException(422, "Agent 名称和点名标识必须唯一。")
                 names[key] = item.id
-            if item.kind == "http":
+            if any(p and not Path(p).is_absolute() for p in (item.program, item.directory)):
+                raise HTTPException(422, "请选择程序或目录的绝对路径。")
+            if item.native:
+                if item.kind != "http" or item.url or item.key_env or item.saved_key:
+                    raise HTTPException(422, "本机客户端配置与 HTTP 配置冲突。")
+            elif item.kind == "http":
                 if item.key_env in {"HARNESS_DESKTOP_TOKEN", "HARNESS_DESKTOP_PARENT"}:
                     raise HTTPException(422, "请填写模型服务的凭据变量。")
-                self.http_config(item)
+                self.http_config(item, load_secret=False)
             elif item.kind == "codex" and item.model and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}", item.model):
                 raise HTTPException(422, "Codex 模型 ID 格式无效。")
         with self.store.connect() as db:
@@ -132,8 +161,9 @@ class DesktopAgents:
                 raise HTTPException(409, "设置已在其他窗口更新，请重新载入。")
             entries = [item for item in proposed.agents if item.kind != "loop"]
             loops = [item for item in proposed.agents if item.kind == "loop"]
+            sam_enabled = sam_connection(self.store, db).enabled if self.loop else False
             if (len(entries) > 24 or
-                    loops != ([self.builtin(current)] if self.loop else [])):
+                    loops != ([self.builtin(current, sam_enabled)] if self.loop else [])):
                 raise HTTPException(422, "内置 SAM 的配置不可移除或更改，最多可配置 24 个其他 Agent。")
             # Older native clients omit the new optional field when saving settings.
             roles = {item.id: item.responsibility for item in current.agents}
@@ -146,13 +176,28 @@ class DesktopAgents:
             saved_default = (fallback.id if fallback else "") if use_loop else default.id
             committed = AgentSettings(revision=current.revision + 1, default_id=saved_default, agents=entries)
             if self.loop:
-                if self.builtin(committed) != loops[0]:
+                if self.builtin(committed, sam_enabled) != loops[0]:
                     raise HTTPException(422, "内置 SAM 的标识已被占用。")
                 db.execute("INSERT OR REPLACE INTO sam_loop_preference VALUES (1,?)", (use_loop,))
+            if credential:
+                target, secret = credential
+                vault = key_store(self.store, target.id, target.url)
+                vault.write(secret)
+                if vault.read() != secret:
+                    raise LoopError("钥匙串写入核对失败。")
             db.execute("UPDATE desktop_agent_settings SET body=? WHERE id=1", (committed.model_dump_json(),))
         return self.public_settings()
 
-    def http_config(self, item):
+    def codex_driver(self, item):
+        base = self.config.codex
+        if not item.program and not item.directory:
+            return base
+        env = dict(base.cli_env)
+        if item.directory:
+            env["CODEX_HOME"] = item.directory
+        return replace(base, cli_command=item.program or base.cli_command, cli_env=env)
+
+    def http_config(self, item, *, load_secret=True):
         try:
             parsed = urlsplit(item.url)
             loopback = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
@@ -163,9 +208,17 @@ class DesktopAgents:
             valid = False
         if not valid or any(character.isspace() for character in item.url) or not item.model:
             raise HTTPException(422, "HTTP Agent 需填写模型和完整请求地址。远程地址使用 HTTPS，本机可使用 HTTP。")
+        secret = ""
+        if load_secret:
+            if item.saved_key:
+                secret = key_store(self.store, item.id, item.url).read()
+                if not secret:
+                    raise LoopError("此接口的钥匙串凭据缺失，请在配置引导重新保存。")
+            elif item.key_env:
+                secret = os.environ.get(item.key_env, "").strip()
         return AgentHTTPConfig(
             name=item.alias, base_url=item.url, endpoint="", model=item.model,
-            api_key=os.environ.get(item.key_env, "").strip(), timeout=120,
+            api_key=secret, timeout=120,
             include_file_contents=False,
         )
 
@@ -177,7 +230,12 @@ class DesktopAgents:
                 self.loop.provider.credential()
             except LoopError as error:
                 return str(error)
-        if item.kind == "codex" and not shutil.which(self.config.codex.cli_command):
+        if item.native:
+            try:
+                application(item)
+            except LoopError as error:
+                return str(error)
+        if item.kind == "codex" and not shutil.which(self.codex_driver(item).cli_command):
             return "找不到 Codex CLI"
         if item.kind == "http" and item.key_env and not os.environ.get(item.key_env, "").strip():
             return "本地服务未读取到所配凭据"
@@ -317,7 +375,7 @@ class DesktopAgents:
                 answer = self.read_only_topic_codex(item, msg.topic_decision.binding, request, images)
                 success = True
             else:
-                result = CodexClient.read_only_answer(self.config.codex, request, item.model, images)
+                result = CodexClient.read_only_answer(self.codex_driver(item), request, item.model, images)
                 success = bool(result.success and result.text.strip() and not contains_private_output(result.text, result.files))
                 answer = result.text.strip() if success else ""
         except Exception:
@@ -364,8 +422,10 @@ class DesktopAgents:
 
     def read_only_topic_codex(self, item, topic, request, images):
         backend = "read-only:codex:" + fingerprint(item.id, item.model)
+        if item.program or item.directory:
+            backend += ":" + fingerprint(item.program, item.directory)
         previous = self.native_thread(topic, backend)
-        result = CodexClient.read_only_answer(self.config.codex, request, item.model, images,
+        result = CodexClient.read_only_answer(self.codex_driver(item), request, item.model, images,
                                               persist=True, native=previous)
         answer = self.readable_answer(result)
         self.bind_topic_thread(topic, backend, previous, result.native_session_id)
@@ -392,6 +452,11 @@ class DesktopAgents:
             raise HTTPException(422, "消息或引用含有私有配置内容。")
         if item.kind == "loop":
             return self.loop.read_only_text(request, image)
+        if item.native == "deepseek-harness" and image is None:
+            with tempfile.TemporaryDirectory() as isolated:
+                return self.readable_answer(execute_native(item, self.store, isolated, request))
+        if item.native:
+            raise LoopError("此客户端不支持本入口要求的隔离只读请求。")
         if item.kind == "http":
             client = HTTPAgentClient(self.http_config(item))
             kwargs = {"image":image} if image is not None else {}
@@ -401,7 +466,7 @@ class DesktopAgents:
                 kwargs["session_ctx"] = SessionContext(memory_envelope=memory.ephemeral())
             result = client.execute(request, **kwargs)
         else:
-            result = CodexClient.comment_answer(self.config.codex, request, item.model, image=image)
+            result = CodexClient.comment_answer(self.codex_driver(item), request, item.model, image=image)
         self.permissions.check_model(item.id, item.model)
         return self.readable_answer(result)
 
@@ -524,12 +589,22 @@ class DesktopAgents:
         if managed:
             memory = memory or ProjectMemory(self.config,self.store)
             memory.managed(item)
-        driver = self.config.codex
+        workspace = workspace_choice(self.store, for_execution=item.kind == "codex" or bool(item.native))
+        driver = self.codex_driver(item) if item.kind == "codex" else self.config.codex
+        if workspace.path and item.kind == "codex":
+            driver = replace(driver, cli_working_dir=workspace.path, project_workspace=workspace.path)
+        if workspace.revision:
+            original_session = ""
         instance = fingerprint(item.id,item.model,item.url,item.key_env,driver.cli_command,driver.cli_args,
                                driver.cli_working_dir or os.getcwd(),driver.mode,driver.api_base_url,
                                selected.generation if scoped else 0)
         suffix = (":"+fingerprint(selected.project,selected.task,selected.visibility,selected.revision,instance)
                   if scoped else "")
+        if item.native or item.program or item.directory or (item.kind == "codex" and item.model):
+            suffix += ":client:" + fingerprint(item.native, item.program, item.directory, item.profile, item.model)
+            original_session = ""
+        if workspace.revision:
+            suffix += ":workspace:" + fingerprint(workspace.path, workspace.revision)
         if msg.topic_decision:
             instance = fingerprint(instance, msg.topic_decision.topic, msg.topic_decision.epoch)
             suffix += ":topic:" + instance
@@ -550,7 +625,7 @@ class DesktopAgents:
                         native_id = native_id or old.native_session_id
                         if native_id and native_id == old.native_session_id:
                             registered_title = old.title
-            codex_config = self.config.codex
+            codex_config = driver
             if item.model:
                 codex_config = replace(codex_config, cli_args=model_args(codex_config.cli_args, item.model))
             client = CodexClient(codex_config)
@@ -582,9 +657,12 @@ class DesktopAgents:
                 authority = selected or memory.inbox(cid,msg.sender_id)
                 context.memory_envelope = (private_envelope(authority,key,instance if reuse else key,msg.shared_view.get("versions",[0,0]))
                                            if scoped or reuse else memory.ephemeral())
-            client = HTTPAgentClient(self.http_config(item))
-            history = self.history(cid, "agent:" + backend) if reuse else []
-            result = client.execute(prompt, session_ctx=context, history=history)
+            if item.native:
+                result = execute_native(item, self.store, workspace.path, prompt, context.native_session_id)
+            else:
+                client = HTTPAgentClient(self.http_config(item))
+                history = self.history(cid, "agent:" + backend) if reuse else []
+                result = client.execute(prompt, session_ctx=context, history=history)
         self.permissions.check_model(item.id, item.model)
         sender = "agent:" + backend
         if not result.success or not result.text or contains_private_output(result.text, result.files):

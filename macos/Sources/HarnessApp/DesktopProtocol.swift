@@ -38,6 +38,11 @@ struct DesktopAgentEntry: Codable, Equatable, Identifiable {
     var enabled = true
     var url = ""
     var model = ""
+    var native: String?
+    var program: String?
+    var directory: String?
+    var profile: String?
+    var saved_key: Bool?
     var key_env = ""
     var responsibility: String?
 }
@@ -309,6 +314,7 @@ struct DesktopServiceStatus: Codable, Equatable, Identifiable {
         case "failed": return "异常"
         case "stopped": return "已停止"
         case "starting": return "检查中"
+        case "unchecked": return "待检测"
         default: return "待启动"
         }
     }

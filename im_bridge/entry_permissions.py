@@ -1,7 +1,7 @@
 """Responder permissions per interaction surface, shared by the desktop app and its receivers."""
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import json
 import os
@@ -242,11 +242,14 @@ def catalog(agent, config):
     if agent.kind == "loop":
         return FLASH, [FLASH, PRO], False
     if agent.kind == "codex":
-        cli, cached = codex_models(config.codex)
+        driver = config.codex
+        if agent.directory:
+            driver = replace(driver, cli_env={**driver.cli_env, "CODEX_HOME": agent.directory})
+        cli, cached = codex_models(driver)
         default = agent.model or cli or SERVICE_DEFAULT
         return default, list(dict.fromkeys(v for v in [default, *cached] if v)), True
     default = agent.model or SERVICE_DEFAULT
-    return default, [default], agent.model != "archatlas-memory"
+    return default, [default], not agent.native and agent.model != "archatlas-memory"
 
 
 def validate_models(agent, selection, config):

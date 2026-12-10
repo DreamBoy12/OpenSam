@@ -342,6 +342,8 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
         from .document_watch import mount_document_watch
         mount_document_watch(app, document_watch)
     if desktop_agent_routing:
+        from .project_workspace import mount_project_workspace
+        mount_project_workspace(app, store)
         from .listener_controls import mount_listeners
         mount_listeners(app, store, manager)
     desktop_agents = None
@@ -350,6 +352,8 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
         desktop_agents = DesktopAgents(store, config, get_router)
         from .entry_permissions import mount_entry_permissions
         mount_entry_permissions(app, desktop_agents, config_path)
+        from .component_setup import mount_setup
+        mount_setup(app, desktop_agents, services)
 
         @app.get("/desktop-agents")
         def get_desktop_agents():
@@ -392,6 +396,8 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
 
             if services:
                 services.add("loop", "SAM · DeepSeek", lambda cancel: desktop_agents.loop.provider.check(), lambda: True)
+                if not desktop_agents.loop.provider.connection().enabled:
+                    services.mark("loop", "stopped", "已在配置引导停用。")
                 if pairing.path.is_file():
                     manage_weixin()
 

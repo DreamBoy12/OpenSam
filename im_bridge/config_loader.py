@@ -118,6 +118,7 @@ class CodexConfig:
     api_base_url: str = ""
     api_key: str = ""
     api_endpoint: str = "/v1/chat/completions"
+    project_workspace: str = ""
 
 
 @dataclass

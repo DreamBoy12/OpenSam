@@ -17,6 +17,7 @@ from .loop_store import LoopStore, encode, image_refs, owned_item, put_item
 from .loop_vision import image_block, inspect_images, vision_part
 from .output_guard import contains_private_output
 from .progress import emit
+from .project_workspace import workspace_choice
 from .project_memory import ProjectMemory, shared_context, verified_owner
 from .task_routing import CONTINUE, GRANT, PREFIX, TaskRouter, fingerprint
 from .topic_sessions import CONTROL, TopicSessions
@@ -273,7 +274,7 @@ class AgentLoop:
             named, prompt, explicit = choose_agent(settings, body)
             selected = None if explicit else self.routes.knowledge_route(
                 settings, prompt, cid, actor, source, msg.parts, storage)
-            everyday = named if explicit or self.routes.permissions.current() is not None else builtin
+            everyday = named if explicit or not builtin.enabled or self.routes.permissions.current() is not None else builtin
             item, knowledge = selected or (everyday, None)
             pinned = ""
         else:
@@ -383,7 +384,8 @@ class AgentLoop:
                 answer = self.routes.restricted_answer(item, request)
                 footer = credit(name, TEMPORARY_SESSION if item.kind == "codex" else "", reply_only=item.kind == "http")
             return OutgoingMessage(text=answer, reply_footer=footer), sender, name
-        if native and item.kind == "codex" and item.id == "codex" and not (item.model or msg.task_selection or msg.topic_decision):
+        if native and item.kind == "codex" and item.id == "codex" and not (
+                item.model or item.program or item.directory or msg.task_selection or msg.topic_decision or workspace_choice(self.routes.store).revision):
             reply = native(plan.prompt, plan.session)
             if not reply.reply_footer and reply.text:
                 reply.reply_footer = SAM_FEEDBACK if reply.status == "failed" else SAM_REPLY

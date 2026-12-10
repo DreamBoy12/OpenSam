@@ -1,0 +1,6 @@
+- id: authorization
+  disabled: false
+- id: deepseek-account
+  disabled: false
+- id: credentials
+  disabled: false

@@ -5,6 +5,9 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class DesktopModel: ObservableObject {
+    @Published var projectWorkspace: ProjectWorkspace?
+    @Published var changingProjectWorkspace = false
+    @Published var projectWorkspaceError: String?
     let isCyberSAM: Bool
     @Published var workspace = UserDefaults.standard.string(forKey: "workspace") ?? (Bundle.main.object(forInfoDictionaryKey: "HarnessWorkspace") as? String ?? "")
     @Published var configPath = UserDefaults.standard.string(forKey: "configPath")
@@ -139,7 +142,7 @@ final class DesktopModel: ObservableObject {
               let url = URL(string: "http://127.0.0.1:\(activePort)\(path)") else { throw APIError(message: "端口格式无效") }
         var req = URLRequest(url: url)
         req.httpMethod = method; req.httpBody = body
-        if path == "/desktop-agents/deepseek-key" {
+        if path == "/desktop-agents/deepseek-key" || path.hasPrefix("/component-setup") {
             req.cachePolicy = .reloadIgnoringLocalCacheData
             req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         }
@@ -222,6 +225,7 @@ final class DesktopModel: ObservableObject {
             }
             process.arguments = arguments
             var env = ProcessInfo.processInfo.environment
+            env["OPENSAM_TRAE_HELPER"] = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/OpenSam TRAE Bridge.app").path
             env["HARNESS_DESKTOP_TOKEN"] = token
             env["HARNESS_DESKTOP_PARENT"] = String(ProcessInfo.processInfo.processIdentifier)
             env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
@@ -252,6 +256,7 @@ final class DesktopModel: ObservableObject {
                         let values = ["workspace": workspace, "configPath": configPath, "python": python, "port": port]
                         UserDefaults.standard.set(values[key], forKey: key)
                     }
+                    if isCyberSAM { await loadProjectWorkspace() }
                     await refresh(); return
                 }
             }
@@ -276,6 +281,9 @@ final class DesktopModel: ObservableObject {
     }
 
     func shutdown() {
+        projectWorkspace = nil
+        projectWorkspaceError = nil
+        changingProjectWorkspace = false
         if let process = server, process.isRunning { process.terminate() }
         server = nil; try? logHandle?.close(); logHandle = nil; connected = false
         reportedServices = ""
