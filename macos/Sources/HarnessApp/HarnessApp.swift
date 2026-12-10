@@ -658,6 +658,7 @@ struct ChatView: View {
                     ImageComposerEditor(text: Binding(get: { draft }, set: { draft = $0 }),
                         hasPendingInput: $hasPendingInput,
                         enabled: !sendingHere && !model.creating,
+                        recipientName: profile.name(or: "SAM"),
                         focused: { isFocused in
                             composing = isFocused
                             if isFocused {

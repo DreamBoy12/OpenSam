@@ -25,6 +25,7 @@ struct ImageComposerEditor: NSViewRepresentable {
     @Binding var text: String
     @Binding var hasPendingInput: Bool
     let enabled: Bool
+    var recipientName = "SAM"
     let focused: (Bool) -> Void
     let receive: (NSPasteboard) -> Bool
     var measuredHeight: Binding<CGFloat>? = nil
@@ -53,7 +54,6 @@ struct ImageComposerEditor: NSViewRepresentable {
         editor.isVerticallyResizable = true; editor.isHorizontallyResizable = false
         editor.autoresizingMask = [.width]; editor.textContainer?.widthTracksTextView = true
         editor.allowsUndo = true; editor.delegate = coordinator
-        editor.setAccessibilityLabel("给 SAM 的消息")
         editor.markedInputChanged = { [weak coordinator, weak editor] hasMarkedText in
             coordinator?.updatePendingInput(hasMarkedText)
             if let coordinator, let editor, !coordinator.suppressSelectionCallback {
@@ -74,6 +74,8 @@ struct ImageComposerEditor: NSViewRepresentable {
 
     func updateEditor(_ editor: ImagePasteTextView, coordinator: Coordinator, isEnabled: Bool = true) {
         coordinator.parent = self
+        let label = "给 \(recipientName) 的消息"
+        if editor.accessibilityLabel() != label { editor.setAccessibilityLabel(label) }
         editor.receive = receive; editor.focused = focused
         editor.keyHandlers = keyHandlers
         let editable = enabled && isEnabled

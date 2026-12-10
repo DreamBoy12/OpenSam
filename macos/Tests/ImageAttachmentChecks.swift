@@ -183,11 +183,15 @@ struct ImageAttachmentChecks {
     @MainActor func testComposerPreservesMarkedInputAcrossRefresh() {
         var draft = ""
         var pending = false
-        let composer = ImageComposerEditor(text: Binding(get: { draft }, set: { draft = $0 }),
+        var composer = ImageComposerEditor(text: Binding(get: { draft }, set: { draft = $0 }),
             hasPendingInput: Binding(get: { pending }, set: { pending = $0 }),
             enabled: true, focused: { _ in }, receive: { _ in false })
         let coordinator = composer.makeCoordinator()
         let editor = composer.makeEditor(coordinator: coordinator)
+        precondition(editor.accessibilityLabel() == "给 SAM 的消息")
+        composer.recipientName = "小舟"
+        composer.updateEditor(editor, coordinator: coordinator)
+        precondition(editor.accessibilityLabel() == "给 小舟 的消息")
         let currentRange = NSRange(location: NSNotFound, length: 0)
 
         editor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: currentRange)
