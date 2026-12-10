@@ -78,6 +78,8 @@ open macos/dist/CyberSAM.app
 
 ## 接入消息平台和项目文件
 
+在「设置 → 聊天权限」中选择「钉钉」或「飞书」，可以分别设置该平台的群聊和单聊规则。两个平台各自保存名单，使用 Codex、HTTP Agent 或内置 DeepSeek 接待时都能切换。
+
 飞书单通道配置可参考 `cybersam.example.yaml`，飞书和钉钉的组合配置可参考 `config.example.yaml`。把需要的段落合并到自己的 `config.yaml`，完成平台授权后，可运行 `.venv/bin/python -m im_bridge --config config.yaml` 启动已启用的接收器。若桌面已通过「服务管理」启动接收器，使用桌面管理同一工作区的进程。[平台授权与凭据](docs/AUTHORIZATION.md) · [飞书与钉钉配置指南](docs/im-bridge/platform-setup.md)
 
 若要让 Codex 查询项目文件，将 `docs/workspace_policy.example.yaml` 复制为 `docs/workspace_policy.yaml`，按需登记项目和可读目录。真实配置、会话数据库和下载的附件保存在本机。使用在线模型或 HTTP Agent 时，处理该请求所需的消息和附件内容会发往所选服务。[工作区读取策略](docs/im-bridge/workspace-access.md)

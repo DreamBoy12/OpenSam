@@ -28,7 +28,7 @@ struct HarnessApp: App {
     @NSApplicationDelegateAdaptor(DesktopAppDelegate.self) private var delegate
     @StateObject private var model = DesktopModel(isCyberSAM: ProductProfile.isCyberSAM)
     @StateObject private var theme = ThemeStore()
-    @StateObject private var navigation = SettingsNavigation()
+    @StateObject private var navigation = SettingsNavigation(isCyberSAM: ProductProfile.isCyberSAM)
     @StateObject private var panels = WorkspacePanels()
     var body: some Scene {
         WindowGroup("CyberSAM") {

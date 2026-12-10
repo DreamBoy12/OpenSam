@@ -2,6 +2,10 @@ import Foundation
 
 @main struct SettingsNavigationChecks {
     @MainActor static func main() {
+        let cyberNavigation = SettingsNavigation(isCyberSAM: true)
+        cyberNavigation.open()
+        precondition(cyberNavigation.page == .externalServices)
+
         let navigation = SettingsNavigation()
         precondition(!navigation.isPresented)
         navigation.open()

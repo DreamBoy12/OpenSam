@@ -10,9 +10,9 @@ struct PermissionsView: View {
     @EnvironmentObject var model: DesktopModel
     @EnvironmentObject var navigation: SettingsNavigation
     @EnvironmentObject var panels: WorkspacePanels
-    private let isCyberSAM: Bool
     var close: () -> Void
     @State private var platform: String
+    @State private var reloadCount = 0
     @State private var policy = Policy()
     @State private var saved = Policy()
     @State private var busy = false
@@ -23,14 +23,10 @@ struct PermissionsView: View {
     @State private var confirmLeave = false
 
     init(isCyberSAM: Bool = false, close: @escaping () -> Void) {
-        self.isCyberSAM = isCyberSAM
         self.close = close
         _platform = State(initialValue: isCyberSAM ? "feishu" : "dingtalk")
     }
 
-    private var singleChannelFeishu: Bool {
-        (isCyberSAM || model.isCyberSAM) && model.desktopAgents?.agents.contains(where: { $0.kind == "loop" }) != true
-    }
     var stream: Bool { platform == "dingtalk" && model.health?.dingtalk_stream == true }
     var dirty: Bool { loaded && policy != saved }
     var platformName: String { platform == "dingtalk" ? "钉钉" : "飞书" }
@@ -44,12 +40,10 @@ struct PermissionsView: View {
                             Text("聊天权限").font(.system(size: 28, weight: .medium))
                             Text("管理\(platformName)中谁可以与 SAM 对话。").font(.system(size: 13)).foregroundStyle(.secondary)
                         }.padding(.top, 36)
-                        if !singleChannelFeishu {
-                            HStack(spacing: 8) {
-                                platformButton("钉钉", id: "dingtalk", symbol: "bubble.left.and.bubble.right")
-                                platformButton("飞书", id: "feishu", symbol: "paperplane")
-                            }.frame(maxWidth: 280).disabled(busy)
-                        }
+                        HStack(spacing: 8) {
+                            platformButton("钉钉", id: "dingtalk", symbol: "bubble.left.and.bubble.right")
+                            platformButton("飞书", id: "feishu", symbol: "paperplane")
+                        }.frame(maxWidth: 280).disabled(busy)
                         if !model.connected {
                             Text("连接本地服务后，可管理聊天权限。").foregroundStyle(.secondary)
                             Button("前往连接设置") { navigation.select(.connection) }
@@ -88,9 +82,13 @@ struct PermissionsView: View {
                     .workspaceGlass(in: Rectangle(), blurred: true)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .task {
-            if singleChannelFeishu && platform != "feishu" { platform = "feishu" }
-            if model.connected { await load() }
+        .task(id: model.connected ? "\(platform)/\(reloadCount)" : nil) {
+            guard model.connected else {
+                loaded = false
+                busy = false
+                return
+            }
+            await load()
         }
         .onChange(of: busy) { navigation.permissionBusy = $0 }
         .onDisappear { navigation.permissionBusy = false }
@@ -202,14 +200,25 @@ struct PermissionsView: View {
     }
     func proceed(_ destination: String) {
         if destination == "close" { close(); return }
-        if destination != "reload" { platform = destination }
-        Task { await load() }
+        loaded = false
+        if destination == "reload" { reloadCount += 1 }
+        else { platform = destination }
     }
     func load() async {
         busy = true; loaded = false; feedback = ""
-        defer { busy = false }
-        do { policy = try await model.request("/permissions/\(platform)"); saved = policy; loaded = true; failure = false }
-        catch { failure = true; feedback = error.localizedDescription }
+        defer { if !Task.isCancelled { busy = false } }
+        do {
+            let received: Policy = try await model.request("/permissions/\(platform)")
+            guard !Task.isCancelled else { return }
+            policy = received
+            saved = received
+            loaded = true
+            failure = false
+        } catch {
+            guard !Task.isCancelled else { return }
+            failure = true
+            feedback = error.localizedDescription
+        }
     }
     func save() async -> Bool {
         busy = true; defer { busy = false }

@@ -41,9 +41,13 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     @Published var permissionBusy = false
     @Published var editingBusy = false
     @Published var hasUnsavedChanges = false
-    private var lastPage: SettingsPage = Bundle.main.bundleIdentifier == "local.cybersam.desktop" ? .externalServices : .appearance
+    private var lastPage: SettingsPage
     var isPresented: Bool { page != .chat }
     var isBusy: Bool { permissionBusy || editingBusy }
+
+    init(isCyberSAM: Bool = false) {
+        lastPage = isCyberSAM ? .externalServices : .appearance
+    }
 
     func open() { if !isPresented { select(lastPage) } }
     func toggle() { if isPresented { select(.chat) } else { open() } }
