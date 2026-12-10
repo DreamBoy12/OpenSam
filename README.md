@@ -4,6 +4,8 @@ OpenSam 是 CyberSAM 的开源版本，把 macOS 桌面聊天和飞书、钉钉�
 
 [GitHub 仓库](https://github.com/DreamBoy12/OpenSam) · [Gitee 仓库](https://gitee.com/dreamboy0909/OpenSam) · [Apache-2.0 许可证](LICENSE)
 
+**当前开源版本为 0.5.0（构建 9）。** 首次使用，按[快速开始](#快速开始)构建桌面 App，然后选择一个项目文件夹，在「配置引导」中启用要使用的 Agent。已有安装可以直接查看[工作区与模型配置](#工作区与模型配置)。
+
 ## 在一次对话里能做什么
 
 | 场景 | 用法 |
@@ -14,19 +16,6 @@ OpenSam 是 CyberSAM 的开源版本，把 macOS 桌面聊天和飞书、钉钉�
 | 从聊天工具接入 | 飞书支持机器人私聊和群聊，钉钉支持企业机器人 Stream 或 DWS，个人微信可在桌面扫码配对本人账号。每个渠道单独配置。 |
 
 飞书云文档知识库和每日工作汇报由独立流程维护。桌面语音、动态形象、Gemini 网页接入以及可选的 Deep Agents 接待模式属于 CyberSAM 完整版。
-
-## 为每个入口选择 Agent
-
-打开桌面的 **设置 → 入口与 Agent**。点一行或交叉格，勾选允许的 Agent 和型号，选择默认回复者，再点「保存此入口」。带星号的是该入口的默认回复者。你可以用 `@别名[型号] 问题` 从允许的型号中临时选一个。关闭一行的全部 Agent 会停止该入口的模型回复，恢复原设置后重新沿用既有路由。
-
-| 交互入口 | 消息与答复的位置 |
-| --- | --- |
-| 桌面聊天 | 在本机 OpenSam 对话中收发。 |
-| 飞书私聊、飞书群聊 | 先通过对应的聊天权限检查，再按私聊或群聊各自的设置回复。 |
-| 钉钉私聊、钉钉群聊 | 企业机器人分别使用私聊和群聊设置。 |
-| 钉钉群内本人待回 | 匹配已配置的个人账号、群与待回复事件后，使用本行规则代本人回复。 |
-
-四列分别为 **SAM、Codex、DeepSeek Harness、TRAE 个人版**。SAM 使用本机 DeepSeek API 配置，Codex 使用安装者已登录的 Codex CLI。在「设置 → 配置引导」可选择本机客户端或填写自己的兼容 HTTP 接口。保存后在矩阵中设置各入口允许使用的 Agent。采用独立飞书接收器时，飞书私聊和群聊读取该接收器配置及其数据库中的 Agent。
 
 ## 快速开始
 
@@ -86,18 +75,39 @@ bash macos/build-cybersam.sh
 open macos/dist/CyberSAM.app
 ```
 
-1. 打开「设置 → 连接设置」，确认项目目录为本仓库，Python 为本仓库的 `.venv/bin/python`，配置文件为刚保存的 `config.yaml`，然后点击「连接本地服务」。
-2. 打开「设置 → 项目工作区」，选择 Agent 实际处理任务的文件夹。聊天窗口顶部也能切换。选择立即用于后续项目任务，重启后保留。各项目共用一套 Agent 配置。远程 HTTP 接口不会收到本机工作目录。
-3. 打开「设置 → 配置引导」，选择组件，修改后点击「保存并检测连接」。也可点击「仅保存配置」，稍后再检测。SAM 检查模型列表，其余三个组件会发送一条简短的测试请求。
+1. 打开「设置 → 连接设置」，确认「Bridge 程序目录」指向本仓库，Python 为本仓库的 `.venv/bin/python`，配置文件为刚保存的 `config.yaml`，然后点击「连接本地服务」。
+2. 在「设置 → 项目工作区」选择要处理的项目文件夹。以后也可以从聊天窗口顶部切换。下次打开 App 时会保留选择。
+3. 在「设置 → 配置引导 → SAM」填写自己的 API Key，点「保存并检测连接」。检测通过后回到桌面聊天，发送「帮我把发布准备拆成三个待办」，即可验证接待与回复。如果只想先录入配置，可以点「仅保存配置」，稍后再检测。
 
-| 组件 | 在 App 内配置 |
+## 工作区与模型配置
+
+「项目工作区」决定下一条本机项目任务在哪个目录执行。多个项目共用同一套 Agent 配置，切换目录时会建立对应的执行端会话绑定。远程 HTTP 接口不会收到所选目录的本机路径。
+
+在「设置 → 配置引导」选择组件并启用。SAM 的连接检测核对服务返回的模型列表，其他三个组件会发送一条简短请求并等待回复。
+
+| 组件 | 在 App 内如何配置 | 模型如何选择 |
+| --- | --- | --- |
+| SAM | 填写兼容 Chat Completions 的完整请求地址、接待模型、推理模型和 API Key。 | 默认接待模型为 `deepseek-flash`，推理模型为 `deepseek-v4-pro`，可分别填写接口支持的模型 ID。 |
+| Codex | 指定本机 CLI 和账号目录。需要登录时，点「复制终端登录命令」，在终端执行后回到 App 检测连接。 | 开源版提供一个 Codex。示例配置调用 `codex`，常规项目任务可指定模型，留空沿用 CLI 配置。 |
+| DeepSeek Harness | 选「本机客户端」，登录已安装的 DeepSeek Harness，按需指定程序和 CLI profile。 | 本机方式使用所选 profile，默认 `headless`，以只读方式运行项目任务。 |
+| TRAE 个人版 | 选「本机客户端」，在 TRAE 的 Agent 窗口打开同一项目，点「授权桌面助手…」，在 macOS 中允许 OpenSam TRAE Bridge 使用辅助功能。 | 本机方式沿用 TRAE 的模型选择。检测或派单时，OpenSam 会在项目的 `.trae/hooks.json` 登记回传 Hook，并保留已有 Hook。 |
+
+DeepSeek Harness 和 TRAE 也可选「兼容 HTTP 接口」，填写完整地址、模型 ID 和可选的 API Key。更换请求地址后，如新服务需要认证，须为该地址填写凭据。通过 App 保存的密钥由 macOS 钥匙串保管。SAM 官方接口也支持环境变量 `DEEPSEEK_API_KEY`。
+
+## 为每个入口选择 Agent
+
+在 **设置 → 入口与 Agent** 中，六个入口分别配置。点一行或交叉格，勾选允许的 Agent 和型号，选择默认回复者，再点「保存此入口」。带星号的是该入口的默认回复者。你可以用 `@别名[型号] 问题` 从允许的型号中临时选一个。关闭一行的全部 Agent 会停止该入口的模型回复，恢复原设置后重新沿用既有路由。
+
+| 交互入口 | 消息与答复的位置 |
 | --- | --- |
-| SAM | 填写兼容 Chat Completions 的完整地址、接待模型、推理模型和 API Key。自定义接口使用独立的钥匙串项目。官方接口兼容原先的凭据和环境变量 `DEEPSEEK_API_KEY`。 |
-| Codex | 使用一个已登录的 CLI。可以指定程序、账号目录和模型，留空沿用安装配置。 |
-| DeepSeek Harness | 选「本机客户端」，安装并登录 DeepSeek Harness，按需指定客户端和 CLI profile。OpenSam 用该 profile 在项目目录以只读方式运行任务。 |
-| TRAE 个人版 | 选「本机客户端」，登录 TRAE，在 Agent 窗口打开选定的项目。点击「授权桌面助手」授予 macOS 辅助功能权限。检测或派单时 OpenSam 会在项目的 `.trae/hooks.json` 登记回传 Hook，并保留现有 Hook。 |
+| 桌面聊天 | 在本机 OpenSam 对话中收发。 |
+| 飞书私聊、飞书群聊 | 先通过对应的聊天权限检查，再按私聊或群聊各自的设置回复。 |
+| 钉钉私聊、钉钉群聊 | 企业机器人分别使用私聊和群聊设置。 |
+| 钉钉群内本人待回 | 匹配已配置的个人账号、群与待回复事件后，使用本行规则代本人回复。 |
 
-DeepSeek Harness 和 TRAE 也可选「兼容 HTTP 接口」，填写完整地址、模型和可选的 API Key。钥匙串按 Agent 和请求地址区分凭据。切换地址后需为新地址填写自己的密钥。桌面与 IM 接收器共用同一会话数据库时，都会读取已保存的组件设置。
+桌面与 IM 接收器共用会话数据库时，会读取同一套 Agent 配置。使用独立飞书接收器时，飞书私聊和群聊读取该接收器自己的配置与数据库。
+
+## 头像与外观
 
 单击聊天侧栏的圆形头像，或打开「设置 → 外观」，可以修改助手名称，并从本机选择 PNG、JPEG、HEIC 或 WebP 图片作为头像。修改会立即显示在侧栏和新对话欢迎页，并保存在当前 Mac 上。移除图片后会显示名称缩写，清空名称可恢复默认名称。双击侧栏头像仍可新建对话，聊天中可继续用 `@sam` 点名内置助手。
 
@@ -105,11 +115,11 @@ DeepSeek Harness 和 TRAE 也可选「兼容 HTTP 接口」，填写完整地址
 
 ## DeepSeek 接待与主题续聊
 
-从 0.2.0 起，使用 Codex CLI 配置时，桌面和消息接收器默认启用顶层 SAM。SAM 使用 DeepSeek 接待消息，可以直接回答、追问，也可以把工作交给已启用的 Codex 或 HTTP Agent。每个安装使用自己的 DeepSeek 密钥。升级前若明确设置了 `agent.loop_enabled: false`，将它改成 `true` 并重启应用和接收器即可启用。
+从 0.2.0 起，使用 Codex CLI 配置时，桌面和消息接收器默认启用顶层 SAM。SAM 使用 DeepSeek 接待消息，可以直接回答、追问，也可以把工作交给已启用的 Codex、DeepSeek Harness、TRAE 或兼容 HTTP Agent。每个安装使用自己的 DeepSeek 密钥。升级前若明确设置了 `agent.loop_enabled: false`，将它改成 `true` 并重启应用和接收器即可启用。
 
 在桌面或私聊中试试 `@codex 列出这个项目的三条上线风险`，再发「把第二条展开」。OpenSam 会把追问接回原主题和执行者。「单独看看回滚计划」会另开主题。一个窗口可以保留多个主题，指代不清时，SAM 会列出候选供选择。主题和执行端会话绑定保存在本地 SQLite 中，重启后仍可续聊。
 
-在已授权的飞书文档中，同一主题的评论可以跨评论串续接，回复回到发起提问的位置。可用 `/topic list` 查看主题编号。已核验的本人可用 `/topic assign 编号 Agent` 指定持续委托，`/topic reset 编号` 重建执行端会话，或用 `/topic isolate 编号` 隔离旧上下文。命令及配置说明见[会话路由](docs/im-bridge/session-routing.md#opensam-的主题会话)。
+输入 `/topic list` 查看当前范围内的主题编号。已核验的本人可以用 `/topic assign 编号 Agent` 指定后续任务的执行者。[主题续接与其他命令](docs/im-bridge/session-routing.md#opensam-的主题会话)
 
 ## 接入消息平台和项目文件
 
@@ -123,14 +133,14 @@ DeepSeek Harness 和 TRAE 也可选「兼容 HTTP 接口」，填写完整地址
 
 Python 后端的消息入口负责启动接收器，任务路由模块负责选择或续接当前任务。桌面界面和连接设置在 SwiftUI 客户端中。[后端入口](im_bridge/main.py) · [任务路由](im_bridge/task_routing.py) · [桌面客户端](macos/Sources/HarnessApp/)
 
-修改接待、派单或会话续接后，可以先运行这三组离线测试。
+验证工作区切换、模型配置、入口权限与会话续接，可以在仓库根目录运行以下离线测试。
 
 ```bash
 .venv/bin/python -m pip install pytest
-.venv/bin/python -m pytest -q tests/test_deepseek_loop.py tests/test_loop_intake.py tests/test_session_continuity.py
+.venv/bin/python -m pytest -q tests/test_component_setup.py tests/test_entry_permissions.py tests/test_desktop_agents.py tests/test_deepseek_loop.py tests/test_session_continuity.py
 ```
 
-运行 `.venv/bin/python -m pytest -q` 可检查完整测试集。0.2.0 在 Python 3.13 和 SQLite 3.51.3 上的结果为 509 项通过、5 项跳过、19 项失败。与 0.1.2 逐项对照，失败项均来自使用完整版 Deep Agents 的附件测试。
+上述测试覆盖配置与路由。要验证本机账号和客户端是否能实际回复，请在 App 中检测已保存的连接，并在聊天页点名对应的 Agent。
 
 ## 许可证
 
