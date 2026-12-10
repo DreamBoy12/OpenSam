@@ -52,7 +52,11 @@ extension DesktopModel {
             try? await Task.sleep(nanoseconds:150_000_000)
             guard generation == listGeneration && connected else { return }
             do { try await refreshConversationPage() }
-            catch { if generation == listGeneration { historyError = error.localizedDescription } }
+            catch {
+                if generation == listGeneration, !Task.isCancelled, !DesktopNotice.isCancelled(error) {
+                    historyError = DesktopNotice.failure(.list, error).detail
+                }
+            }
         }
     }
 
@@ -62,7 +66,11 @@ extension DesktopModel {
         loadingMoreConversations = true
         defer { if generation == listGeneration { loadingMoreConversations = false } }
         do { try await refreshConversationPage(more:true) }
-        catch { if generation == listGeneration { historyError = error.localizedDescription } }
+        catch {
+            if generation == listGeneration, !Task.isCancelled, !DesktopNotice.isCancelled(error) {
+                historyError = DesktopNotice.failure(.list, error).detail
+            }
+        }
     }
 
     func refreshConversationPage(more: Bool = false) async throws {
@@ -78,8 +86,17 @@ extension DesktopModel {
             url.queryItems?.append(URLQueryItem(name:"before_time",value:String(cursor.updated_at)))
             url.queryItems?.append(URLQueryItem(name:"before_id",value:cursor.id))
         }
-        let page: ConversationPage = try await request("/conversations/page?" + (url.percentEncodedQuery ?? "").replacingOccurrences(of:"+",with:"%2B"))
-        guard connected && requestID == listRequestID && generation == listGeneration && epoch == connectionGeneration else { return }
+        func current() -> Bool {
+            connected && !Task.isCancelled && requestID == listRequestID && generation == listGeneration && epoch == connectionGeneration
+        }
+        let page: ConversationPage
+        do {
+            page = try await request("/conversations/page?" + (url.percentEncodedQuery ?? "").replacingOccurrences(of:"+",with:"%2B"))
+        } catch {
+            guard current() else { throw CancellationError() }
+            throw error
+        }
+        guard current() else { return }
         cachedSelection = selected
         // Merge refreshed rows by stable ID. A disjoint new front page starts a new paging window.
         let overlaps = !Set(page.items.map(\.id)).isDisjoint(with:conversations.map(\.id))

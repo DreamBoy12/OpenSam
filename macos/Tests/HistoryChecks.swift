@@ -1,14 +1,17 @@
 import Foundation
 
 final class HistoryProtocol: URLProtocol {
-    static var handler: (URLRequest) -> (Int, Data) = { _ in (500, Data()) }
+    static var handler: (URLRequest) throws -> (Int, Data) = { _ in (500, Data()) }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        let (status, data) = Self.handler(request)
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
+        do {
+            let (status, data) = try Self.handler(request)
+            if status == 0 { return } // Caller holds the request open to test task cancellation.
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch { client?.urlProtocol(self, didFailWithError: error) }
     }
     override func stopLoading() { }
 }
@@ -24,7 +27,13 @@ struct HistoryChecks {
         tests.testAssistantRenamePreservesHistoricalAndUserIdentity()
         tests.testExecutionStatesAndLegacyHistory()
         tests.testLegacyConversationTitles()
-        print("7 history regression checks passed")
+        await tests.testInterruptedPollKeepsLastResult()
+        await tests.testWindowTaskCancellation()
+        await tests.testDismissalAndRecovery()
+        await tests.testMessagesAreScopedToReadAndConversation()
+        await tests.testInterruptedSendPreservesDraftAndRetryIdentity()
+        tests.testChineseFailureReasons()
+        print("13 history and notice regression checks passed")
     }
     @MainActor func model() -> DesktopModel {
         let config = URLSessionConfiguration.ephemeral
@@ -35,6 +44,154 @@ struct HistoryChecks {
         return model
     }
     let conversation = #"[{"id":"local","platform":"desktop","chat_id":"chat","title":"saved conversation","is_direct":1,"session_id":"session","updated_at":1}]"#
+
+    func healthy(_ request: URLRequest) -> (Int, Data) {
+        let json: String
+        switch request.url!.path {
+        case "/capabilities": json = #"{"features":[]}"#
+        case "/activity": json = "{}"
+        case "/bridge": json = #"{"running":true,"channels":[{"platform":"feishu","state":"online","detail":"","changed_at":1}]}"#
+        default: json = "[]"
+        }
+        return (200, Data(json.utf8))
+    }
+
+    @MainActor func testInterruptedPollKeepsLastResult() async {
+        let model = model()
+        HistoryProtocol.handler = healthy
+        await model.refresh()
+        model.imageAttachmentsAvailable = true
+        model.selection = "local"
+        HistoryProtocol.handler = { _ in throw URLError(.cancelled) }
+        await model.refreshImageCapabilities()
+        await model.refresh()
+        await model.loadMessages("local")
+        precondition(model.imageAttachmentsAvailable && model.bridge.online)
+        precondition(model.chatNotice == nil && model.bridgeError == nil && model.historyError == nil && model.activityError == nil)
+    }
+
+    @MainActor func testWindowTaskCancellation() async {
+        let model = model()
+        let (stream, started) = AsyncStream<Void>.makeStream()
+        HistoryProtocol.handler = { request in
+            if request.url!.path == "/bridge" {
+                started.yield(()); started.finish()
+                return (0, Data())
+            }
+            return healthy(request)
+        }
+        let poll = Task { await model.refresh() }
+        for await _ in stream { break }
+        poll.cancel()
+        await poll.value
+        precondition(model.chatNotice == nil && model.bridgeError == nil)
+        HistoryProtocol.handler = healthy
+        await model.refresh()
+        precondition(model.bridge.online && model.chatNotice == nil)
+    }
+
+    @MainActor func testDismissalAndRecovery() async {
+        let model = model()
+        func failing(_ code: URLError.Code) {
+            HistoryProtocol.handler = { request in
+                if request.url!.path == "/bridge" { throw URLError(code) }
+                return healthy(request)
+            }
+        }
+        failing(.timedOut)
+        await model.refresh()
+        precondition(model.chatNotice == .failure(.bridge, URLError(.timedOut)))
+        model.dismissChatNotice()
+        await model.refresh()
+        precondition(model.chatNotice == nil && model.bridgeError != nil)
+        failing(.cannotConnectToHost)
+        await model.refresh()
+        precondition(model.chatNotice == .failure(.bridge, URLError(.cannotConnectToHost)))
+        model.error = "请选择本地附件。"
+        HistoryProtocol.handler = healthy
+        await model.refresh()
+        precondition(model.bridgeError == nil && model.chatNotice?.detail == "请选择本地附件。")
+        model.dismissChatNotice()
+        failing(.timedOut)
+        await model.refresh()
+        precondition(model.chatNotice == .failure(.bridge, URLError(.timedOut)))
+        HistoryProtocol.handler = healthy
+        await model.refresh()
+        precondition(model.chatNotice == nil)
+    }
+
+    @MainActor func testMessagesAreScopedToReadAndConversation() async {
+        let model = model()
+        model.selection = "local"
+        HistoryProtocol.handler = { _ in (503, Data(#"{"detail":"upstream unavailable"}"#.utf8)) }
+        await model.loadMessages("local", older: true)
+        precondition(model.chatNotice?.title == DesktopNotice.Operation.older.rawValue)
+        HistoryProtocol.handler = healthy
+        await model.loadMessages("local", quietly: true)
+        precondition(model.chatNotice?.title == DesktopNotice.Operation.older.rawValue)
+        await model.loadMessages("local", older: true)
+        precondition(model.chatNotice == nil)
+        model.pagedHistoryAvailable = true
+        HistoryProtocol.handler = { _ in (499, Data(#"{"detail":"cancelled"}"#.utf8)) }
+        await model.loadMessages("local", quietly: true)
+        precondition(model.chatNotice?.detail.contains("服务报告这次请求已取消") == true)
+        model.dismissChatNotice()
+        await model.loadMessages("local", quietly: true)
+        precondition(model.chatNotice == nil)
+        await model.loadMessages("local")
+        precondition(model.chatNotice != nil)
+        HistoryProtocol.handler = { _ in (200, Data(#"{"reset":false,"cursor":"a","messages":[]}"#.utf8)) }
+        await model.loadMessages("local", quietly: true)
+        precondition(model.chatNotice == nil)
+        HistoryProtocol.handler = { _ in throw URLError(.timedOut) }
+        await model.loadMessages("local")
+        model.selection = "other"
+        model.activateConversation("other")
+        precondition(model.chatNotice == nil)
+    }
+
+    @MainActor func testInterruptedSendPreservesDraftAndRetryIdentity() async {
+        let model = model()
+        model.imageAttachmentsAvailable = true
+        model.drafts["local"] = "回执测试"
+        var identifiers: [String] = []
+        HistoryProtocol.handler = { request in
+            if request.httpMethod == "POST" {
+                let object: Any
+                if let bytes = request.httpBody {
+                    object = try JSONSerialization.jsonObject(with: bytes)
+                } else {
+                    let stream = request.httpBodyStream!
+                    stream.open()
+                    defer { stream.close() }
+                    object = try JSONSerialization.jsonObject(with: stream)
+                }
+                let body = object as! [String: Any]
+                identifiers.append(body["client_message_id"] as! String)
+                if identifiers.count == 1 { throw URLError(.cancelled) }
+                return (200, Data(#"{"saved":true}"#.utf8))
+            }
+            return healthy(request)
+        }
+        let first = await model.send("回执测试", cid: "local")
+        precondition(!first && model.drafts["local"] == "回执测试")
+        precondition(model.submissionErrors["local"]?.contains("查看消息是否已出现") == true && model.chatNotice == nil)
+        let retry = await model.send("回执测试", cid: "local")
+        precondition(retry && model.submissionErrors["local"] == nil && model.drafts["local"] == "")
+        precondition(identifiers.count == 2 && identifiers[0] == identifiers[1])
+    }
+
+    func testChineseFailureReasons() {
+        let failed = DesktopNotice.failure(.create, URLError(.cancelled))
+        precondition(failed.text.contains("新对话") && failed.detail.contains("刷新左侧对话列表"))
+        let auth = DesktopNotice.failure(.bridge, APIError(message: "Forbidden", statusCode: 403))
+        precondition(auth.detail.contains("授权") && !auth.detail.contains("Forbidden"))
+        let invalid = DesktopNotice.failure(.messages, DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "debug")))
+        precondition(invalid.detail.contains("无法读取的数据") && !invalid.detail.contains("debug"))
+        let specific = "单张图片不能超过 10 MiB，请先缩小图片。"
+        precondition(DesktopNotice.failure(.attach, APIError(message: specific)).detail == specific)
+        precondition(DesktopNotice.failure(.send, APIError(message: "已取消")).detail.contains("查看消息是否已出现"))
+    }
 
     func testLegacyConversationTitles() {
         let legacy = Conversation(id: "c", platform: "feishu", chat_id: "oc_chat", title: "ou_owner",

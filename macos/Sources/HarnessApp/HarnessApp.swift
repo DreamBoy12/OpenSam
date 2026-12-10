@@ -224,15 +224,20 @@ struct WorkspaceView: View {
                 }
                 if collapsed { settingsButton }
             }.buttonStyle(.plain).foregroundStyle(.secondary).padding(.horizontal, 24).frame(height: 58)
-            if let error = model.error {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.circle")
-                    Text(error).textSelection(.enabled)
-                    Spacer()
-                    Button { model.error = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("关闭提示")
+            if let notice = model.chatNotice {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(notice.title).fontWeight(.semibold)
+                        Text(notice.detail).foregroundStyle(.secondary)
+                    }.fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    Button { model.dismissChatNotice() } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).help("关闭提示").accessibilityLabel("关闭提示")
                 }.font(.callout).padding(12)
                     .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 9))
-                    .workspaceGlass(in: RoundedRectangle(cornerRadius: 9)).padding(.horizontal, 24)
+                    .workspaceGlass(in: RoundedRectangle(cornerRadius: 9))
+                    .frame(maxWidth: 540, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24)
             }
             if !model.connected {
                 ConnectionView().frame(maxWidth: 560).padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)

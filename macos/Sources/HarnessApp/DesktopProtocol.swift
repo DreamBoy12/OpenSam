@@ -326,7 +326,98 @@ struct DesktopServiceStatus: Codable, Equatable, Identifiable {
 }
 struct APIError: LocalizedError {
     let message: String
+    var statusCode: Int? = nil
     var errorDescription: String? { message }
+}
+
+struct DesktopNotice: Equatable {
+    let title: String
+    let detail: String
+    var text: String { title + "\n" + detail }
+
+    enum Operation: String {
+        case bridge = "暂时无法刷新服务状态"
+        case list = "暂时无法刷新对话列表"
+        case messages = "暂时无法加载这段对话的消息"
+        case older = "暂时无法加载更早的消息"
+        case activity = "暂时无法刷新任务进度"
+        case connect = "本地控制服务连接失败"
+        case create = "新对话的创建结果尚未确认"
+        case send = "消息提交遇到问题"
+        case retry = "服务重试结果尚未确认"
+        case start = "消息桥接的启动结果尚未确认"
+        case stop = "消息桥接的停止结果尚未确认"
+        case restart = "消息桥接的重启结果尚未确认"
+        case attach = "无法添加附件"
+        case upload = "附件上传未完成"
+
+        var recovery: String {
+            switch self {
+            case .bridge: return "应用会自动重试。你也可以在「设置 → 服务管理」查看服务是否正在运行。"
+            case .list: return "应用会自动刷新。你也可以点击对话记录旁的刷新按钮。"
+            case .messages: return "应用会自动重试。你也可以重新打开这段对话，查看最新记录。"
+            case .older: return "请稍后在这段对话顶部再次点击「加载更早的消息」。"
+            case .activity: return "应用会自动重试。你可以稍后在这段对话中查看任务进度。"
+            case .connect: return "请在「设置 → 连接设置」检查本地服务的连接，再重新连接。"
+            case .create: return "请先刷新左侧对话列表。如果没有看到新对话，再点一次新建。"
+            case .send: return "请先刷新这段对话，查看消息是否已出现，再决定是否重新发送。"
+            case .retry, .start, .stop, .restart: return "请在「设置 → 服务管理」查看最新状态，再决定是否重试。"
+            case .attach: return "请确认文件仍在原位置且可读取，然后重新选择。"
+            case .upload: return "请在输入框的附件上点击重试，或移除附件后再发送。"
+            }
+        }
+    }
+
+    static func isCancelled(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+
+    static func failure(_ operation: Operation, _ error: Error) -> Self {
+        let title = operation.rawValue
+        let ns = error as NSError
+        let reason: String
+        if isCancelled(error) {
+            reason = "应用在收到结果前结束了这次请求。"
+        } else if ns.domain == NSURLErrorDomain {
+            switch ns.code {
+            case NSURLErrorTimedOut: reason = "本地服务没有在规定时间内回应。"
+            case NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost: reason = "应用未能连上本地服务。"
+            case NSURLErrorNetworkConnectionLost: reason = "等待回应时，与本地服务的连接中断了。"
+            case NSURLErrorNotConnectedToInternet: reason = "当前网络连接不可用。"
+            default: reason = "应用与本地服务通信时遇到了问题。"
+            }
+        } else if let api = error as? APIError {
+            let detail = api.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if detail.unicodeScalars.contains(where: { (0x3400...0x9fff).contains($0.value) }),
+               detail.count <= 240, !detail.contains("\n"), !detail.contains("://"),
+               !detail.hasPrefix("服务请求失败（") {
+                if api.statusCode == nil && detail.contains("请") { return Self(title: title, detail: detail) }
+                reason = detail.hasSuffix("。") ? detail : detail + "。"
+            } else {
+                switch api.statusCode ?? 0 {
+                case 401, 403: reason = "本地服务拒绝了这次访问，请先检查连接授权。"
+                case 404: reason = "服务未找到这项记录或功能。"
+                case 409: reason = "服务中的记录已发生变化。"
+                case 429: reason = "服务正在处理较多请求，需要稍等片刻。"
+                case 408, 504: reason = "服务未能及时返回结果。"
+                case 499: reason = "服务报告这次请求已取消。"
+                case 500...599: reason = "本地服务处理请求时遇到了问题。"
+                default:
+                    let cancelled = ["cancelled", "canceled"].contains(detail.lowercased())
+                    reason = cancelled ? "服务报告这次请求已取消。" : "应用未收到可以确认操作结果的回应。"
+                }
+            }
+        } else if error is DecodingError {
+            reason = "本地服务返回了应用无法读取的数据。"
+        } else if ns.domain == NSCocoaErrorDomain && ns.code == NSFileReadNoPermissionError {
+            reason = "应用没有读取所需文件的权限。"
+        } else {
+            reason = "应用未能完成这次操作。"
+        }
+        return Self(title: title, detail: reason + operation.recovery)
+    }
 }
 
 struct ImageAttachment: Codable, Identifiable, Equatable {

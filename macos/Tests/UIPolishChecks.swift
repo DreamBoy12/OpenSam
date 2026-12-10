@@ -32,6 +32,10 @@ struct UIPolishChecks {
             try await renderListeners(to: URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true))
             return
         }
+        if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--chat-notice" {
+            try await checkChatNotice(in: URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true))
+            return
+        }
         testMarkdownParsing()
         testComposerMentionLogic()
         try await testDeepSeekKeySettings()
@@ -476,6 +480,43 @@ struct UIPolishChecks {
             throw APIError(message: "Failed to encode PNG for \(file.lastPathComponent)")
         }
         try png.write(to: file)
+    }
+
+    @MainActor static func checkChatNotice(in dir: URL) async throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let model = DesktopModel(isCyberSAM: true)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PolishMockProtocol.self]
+        model.transport = URLSession(configuration: config)
+        model.connected = true
+        PolishMockProtocol.handler = { request in
+            switch request.url!.path {
+            case "/bridge": return (504, Data(#"{"detail":"Gateway Timeout"}"#.utf8))
+            case "/capabilities": return (200, Data(#"{"features":[]}"#.utf8))
+            case "/activity": return (200, Data("{}".utf8))
+            default: return (200, Data("[]".utf8))
+            }
+        }
+        await model.refresh()
+        let suite = "cybersam.chat-notice." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let theme = ThemeStore(defaults: defaults)
+        let root = WorkspaceView().modifier(ThemeRoot()).environmentObject(model)
+            .environmentObject(theme).environmentObject(SettingsNavigation()).environmentObject(WorkspacePanels())
+        for width in [980, 1380] {
+            theme.mode = width == 980 ? .light : .dark
+            let file = dir.appendingPathComponent("chat-notice-\(width).png")
+            try await renderSnapshot(root, size: NSSize(width: width, height: 720), appearance: width == 980 ? .aqua : .darkAqua, to: file)
+            let recognition = VNRecognizeTextRequest()
+            recognition.recognitionLanguages = ["zh-Hans", "en-US"]
+            try VNImageRequestHandler(url: file).perform([recognition])
+            let lines = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            let text = lines.joined().filter { !$0.isWhitespace }
+            precondition(text.contains("刷新服务状态") && text.contains("自动重试") && text.contains("服务管理"), "Missing Chinese notice at width \(width): \(lines)")
+            precondition(!text.contains("Gateway") && !text.contains("cancelled"))
+        }
+        print("Chinese chat notice rendered at 980 and 1380 points with a cause and recovery instructions")
     }
 
     @MainActor static func renderListeners(to dir: URL) async throws {

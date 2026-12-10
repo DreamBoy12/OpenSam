@@ -17,7 +17,6 @@ final class DesktopModel: ObservableObject {
     @Published var activity: AgentActivity?
     @Published var activityError: String?
     @Published var composingConversation: String?
-    @Published var bridgeError: String?
     @Published var connected = false
     @Published var connecting = false
     @Published var startupAlert: String?
@@ -81,7 +80,39 @@ final class DesktopModel: ObservableObject {
     @Published var sending = false
     @Published var sendingConversation: String?
     @Published var controlling = false
-    @Published var error: String?
+    private enum ReadSource: CaseIterable { case older, messages, bridge }
+    private struct ReadFailure {
+        let notice: DesktopNotice
+        var dismissed = false
+    }
+    @Published private var readFailures: [ReadSource: ReadFailure] = [:]
+    @Published private var actionNotice: DesktopNotice?
+    private var visibleReadSource: ReadSource? {
+        ReadSource.allCases.first { readFailures[$0]?.dismissed == false }
+    }
+    var chatNotice: DesktopNotice? {
+        actionNotice ?? visibleReadSource.flatMap { readFailures[$0]?.notice }
+    }
+    var bridgeError: String? { readFailures[.bridge]?.notice.detail }
+    var error: String? {
+        get { chatNotice?.text }
+        set { actionNotice = newValue.map { DesktopNotice(title: "操作未完成", detail: $0) } }
+    }
+    func dismissChatNotice() {
+        if actionNotice != nil { actionNotice = nil }
+        else if let source = visibleReadSource { readFailures[source]?.dismissed = true }
+    }
+    private func recordReadFailure(_ notice: DesktopNotice, for source: ReadSource, requested: Bool = false) {
+        if readFailures[source]?.notice != notice || (requested && readFailures[source]?.dismissed == true) {
+            readFailures[source] = ReadFailure(notice: notice)
+        }
+    }
+    private func clearReadFailure(_ source: ReadSource) {
+        if readFailures[source] != nil { readFailures.removeValue(forKey: source) }
+    }
+    private func finishAction(_ operation: DesktopNotice.Operation) {
+        if actionNotice?.title == operation.rawValue { actionNotice = nil }
+    }
     @Published var notice = ""
     @Published var hasOlder = false
     @Published var loadingMessages = false
@@ -165,7 +196,7 @@ final class DesktopModel: ObservableObject {
         let (data, response) = try await response(path, method: method, body: body, timeout: timeout)
         guard 200..<300 ~= response.statusCode else {
             let failure = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            throw APIError(message: (failure?["detail"] as? String) ?? (failure?["message"] as? String) ?? "服务请求失败（\(response.statusCode)）")
+            throw APIError(message: (failure?["detail"] as? String) ?? (failure?["message"] as? String) ?? "服务请求失败（\(response.statusCode)）", statusCode: response.statusCode)
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -263,7 +294,7 @@ final class DesktopModel: ObservableObject {
             throw APIError(message: "连接超时；请用“选择…”重新选择项目目录，并检查目录访问权限、端口占用及 logs/desktop-launch.log。")
         } catch {
             shutdown()
-            self.error = error.localizedDescription
+            actionNotice = .failure(.connect, error)
             if isCyberSAM { startupAlert = self.error }
         }
     }
@@ -287,6 +318,7 @@ final class DesktopModel: ObservableObject {
         if let process = server, process.isRunning { process.terminate() }
         server = nil; try? logHandle?.close(); logHandle = nil; connected = false
         reportedServices = ""
+        readFailures.removeAll()
         activity = nil; activityError = nil; composingConversation = nil
         imageGeneration += 1
         messageGeneration += 1; loadingMessages = false
@@ -316,14 +348,16 @@ final class DesktopModel: ObservableObject {
     }
 
     func refresh(forceHistory: Bool = false) async {
-        if forceHistory, let cid = selection { syncCursors[cid] = nil }
         let generation = imageGeneration
-        guard connected && (!refreshing || refreshGeneration != generation) else { return }
+        func current() -> Bool { connected && generation == imageGeneration && !Task.isCancelled }
+        guard current() else { return }
+        if forceHistory, let cid = selection { syncCursors[cid] = nil }
+        guard !refreshing || refreshGeneration != generation else { return }
         refreshing = true; refreshGeneration = generation
         defer { if refreshGeneration == generation { refreshing = false; refreshGeneration = nil } }
         if !capabilitiesLoaded { await refreshImageCapabilities() }
         else if desktopAgentRoutingAvailable && desktopAgents == nil { try? await loadDesktopAgents() }
-        guard connected && generation == imageGeneration else { return }
+        guard current() else { return }
         if turnPollingTask == nil {
             turnPollingTask = Task { [weak self] in
                 guard let self else { return }
@@ -337,53 +371,67 @@ final class DesktopModel: ObservableObject {
             } else {
                 let received: [Conversation] = try await request("/conversations")
                 let items = received.filter { !$0.isArchivedDocumentThread }
-                guard connected && generation == imageGeneration else { return }
+                guard current() else { return }
                 if conversations != items { conversations = items }
+                if !historyLoaded { historyLoaded = true }
+                if historyError != nil { historyError = nil }
             }
-            guard connected && generation == imageGeneration else { return }
-            if !historyLoaded { historyLoaded = true }
-            if historyError != nil { historyError = nil }
+            guard current() else { return }
             if let cid = selection { await loadMessages(cid, quietly: true) }
         } catch {
-            guard connected && generation == imageGeneration else { return }
-            if historyError != error.localizedDescription { historyError = error.localizedDescription }
+            guard current() else { return }
+            if !DesktopNotice.isCancelled(error) {
+                let message = DesktopNotice.failure(.list, error).detail
+                if historyError != message { historyError = message }
+            }
         }
-        guard connected && generation == imageGeneration else { return }
+        guard current() else { return }
         do {
             let value: AgentActivity = try await request("/activity")
-            guard connected && generation == imageGeneration else { return }
+            guard current() else { return }
             if activity != value { activity = value }
             if activityError != nil { activityError = nil }
         } catch {
-            guard connected && generation == imageGeneration else { return }
-            if activityError != error.localizedDescription { activityError = error.localizedDescription }
+            guard current() else { return }
+            if !DesktopNotice.isCancelled(error) {
+                let message = DesktopNotice.failure(.activity, error).detail
+                if activityError != message { activityError = message }
+            }
         }
         if multipleActivitiesAvailable {
             do {
                 let page: ActiveWorkPage = try await request("/activities")
-                guard connected && generation == imageGeneration else { return }
+                guard current() else { return }
                 if workItems != page.items { workItems = page.items }
                 if workItemsError != nil { workItemsError = nil }
             } catch {
-                guard connected && generation == imageGeneration else { return }
-                if workItemsError != "任务状态暂时无法同步" { workItemsError = "任务状态暂时无法同步" }
+                guard current() else { return }
+                if !DesktopNotice.isCancelled(error) {
+                    let message = DesktopNotice.failure(.activity, error).detail
+                    if workItemsError != message { workItemsError = message }
+                }
             }
         }
+        guard current() else { return }
         do {
             let value: BridgeStatus = try await request("/bridge")
-            guard connected && generation == imageGeneration else { return }
+            guard current() else { return }
             if bridge != value { bridge = value }
             if let rows = value.services {
                 let issues = rows.filter { $0.state == "failed" }.map { "\($0.name)：\($0.detail)" }.joined(separator: "\n")
-                if !issues.isEmpty && issues != reportedServices { startupAlert = issues }
+                if issues != reportedServices {
+                    if !issues.isEmpty { startupAlert = issues }
+                    else if startupAlert == reportedServices { startupAlert = nil }
+                }
                 reportedServices = issues
             }
-            if bridgeError != nil { bridgeError = nil }
+            clearReadFailure(.bridge)
         } catch {
-            guard connected && generation == imageGeneration else { return }
-            if bridgeError != error.localizedDescription { bridgeError = error.localizedDescription }
-            if self.error != error.localizedDescription { self.error = error.localizedDescription }
-            if bridge.channels != nil { bridge.channels = nil }
+            guard current() else { return }
+            if !DesktopNotice.isCancelled(error) {
+                recordReadFailure(.failure(.bridge, error), for: .bridge)
+                if bridge.channels != nil { bridge.channels = nil }
+            }
         }
         if server?.isRunning == false {
             connected = false
@@ -398,12 +446,15 @@ final class DesktopModel: ObservableObject {
         do {
             bridge = try await request("/services/retry", method: "POST")
             reportedServices = ""
-        } catch { self.error = error.localizedDescription }
+            clearReadFailure(.bridge)
+            finishAction(.retry)
+        } catch { actionNotice = .failure(.retry, error) }
     }
 
     func loadMessages(_ cid: String, older: Bool = false, quietly: Bool = false) async {
-        guard selection == cid else { return }
+        guard selection == cid, !Task.isCancelled else { return }
         if quietly && loadingMessages { return }
+        let source: ReadSource = older ? .older : .messages
         messageGeneration += 1
         let generation = messageGeneration
         loadingMessages = true
@@ -415,13 +466,15 @@ final class DesktopModel: ObservableObject {
             if pagedHistoryAvailable && !older {
                 let cursor = loadedConversation == cid ? syncCursors[cid] ?? "" : ""
                 let sync: HistoryDelta = try await request(Self.conversationPath(cid) + "/history-sync?cursor=\(cursor)&oldest=\(messages.first?.id ?? 0)")
-                guard selection == cid && generation == messageGeneration else { return }
+                guard !Task.isCancelled, selection == cid, generation == messageGeneration else { return }
+                clearReadFailure(source)
                 syncCursors[cid] = sync.cursor
                 reset = sync.reset
                 page = sync.messages
                 if !reset && page.isEmpty { return }
             } else { page = try await request(Self.conversationPath(cid) + "/messages?before=\(before)") }
-            guard selection == cid && generation == messageGeneration else { return }
+            guard !Task.isCancelled, selection == cid, generation == messageGeneration else { return }
+            clearReadFailure(source)
             for index in page.indices {
                 if let turn = page[index].reception, turn.conversation_id == cid { page[index].reception = remember(turn) }
                 page[index].jobs = page[index].jobs?.filter { $0.conversation_id == cid }.map { remember($0, preserveProgress: true) }
@@ -442,12 +495,17 @@ final class DesktopModel: ObservableObject {
             }
             loadedConversation = cid
             cacheHistory(cid)
-        } catch { if selection == cid && generation == messageGeneration { self.error = error.localizedDescription } }
+        } catch {
+            guard selection == cid, generation == messageGeneration, !Task.isCancelled, !DesktopNotice.isCancelled(error) else { return }
+            recordReadFailure(.failure(older ? .older : .messages, error), for: source, requested: !quietly)
+        }
     }
 
     /// Selection invalidates in-flight reads; each chat keeps its loaded older page.
     func activateConversation(_ cid: String?) {
         if let old = loadedConversation { cacheHistory(old) }
+        clearReadFailure(.messages)
+        clearReadFailure(.older)
         messageGeneration += 1; loadingMessages = false
         if let cid, let cached = historyCache.get(cid) {
             messages = cached.messages; hasOlder = cached.hasOlder; loadedConversation = cid
@@ -563,8 +621,12 @@ final class DesktopModel: ObservableObject {
             if let source { imageDrafts[item.id] = imageDrafts.removeValue(forKey: source) ?? [] }
             conversations.insert(item, at: 0)
             if selection == originatingSelection { selection = item.id }
+            finishAction(.create)
             return item.id
-        } catch { self.error = error.localizedDescription; return nil }
+        } catch {
+            if generation == connectionGeneration { actionNotice = .failure(.create, error) }
+            return nil
+        }
     }
 
     func send(_ text: String, cid: String) async -> Bool {
@@ -648,10 +710,8 @@ final class DesktopModel: ObservableObject {
             return reply
         } catch {
             guard generation == imageGeneration else { throw CancellationError() }
-            if !Task.isCancelled {
-                submissionErrors[cid] = error.localizedDescription
-                await refresh()
-            }
+            submissionErrors[cid] = DesktopNotice.failure(.send, error).text
+            if !Task.isCancelled { await refresh() }
             throw error
         }
     }
@@ -662,26 +722,33 @@ final class DesktopModel: ObservableObject {
         do {
             let identities = (bridge.external ?? []).map { ["pid": $0.pid, "fingerprint": $0.fingerprint] as [String: Any] }
             bridge = try await request("/bridge/stop-external", method: "POST", body: JSONSerialization.data(withJSONObject: ["processes": identities]))
-            error = nil
+            finishAction(.stop)
             for _ in 0..<12 {
                 if !bridge.hasExternal { break }
                 try await Task.sleep(nanoseconds: 500_000_000)
                 bridge = try await request("/bridge")
             }
             if bridge.hasExternal { error = "停止请求已发送，进程尚未退出。请稍后刷新或在原终端检查。" }
-        } catch { self.error = error.localizedDescription }
+        } catch { actionNotice = .failure(.stop, error) }
     }
 
     func restartBridge() async {
         controlling = true; defer { controlling = false }
-        do { bridge = try await request("/bridge/restart", method: "POST"); bridgeError = nil; error = nil }
-        catch { self.error = error.localizedDescription }
+        do {
+            bridge = try await request("/bridge/restart", method: "POST")
+            clearReadFailure(.bridge)
+            finishAction(.restart)
+        } catch { actionNotice = .failure(.restart, error) }
     }
 
     func controlBridge() async {
         controlling = true; defer { controlling = false }
-        do { bridge = try await request("/bridge/\(bridge.running ? "stop" : "start")", method: "POST"); error = nil }
-        catch { self.error = error.localizedDescription }
+        let stopping = bridge.running
+        do {
+            bridge = try await request("/bridge/\(stopping ? "stop" : "start")", method: "POST")
+            clearReadFailure(.bridge)
+            finishAction(stopping ? .stop : .start)
+        } catch { actionNotice = .failure(stopping ? .stop : .start, error) }
     }
 }
 
@@ -692,6 +759,7 @@ extension DesktopModel {
         do {
             let capabilities: AttachmentCapabilities = try await request("/capabilities")
             guard connected && generation == imageGeneration else { return }
+            if Task.isCancelled { capabilitiesLoaded = false; return }
             imageAttachmentsAvailable = capabilities.features.contains("image_attachments")
             archiveAvailable = capabilities.features.contains("attachment_archives")
             pagedHistoryAvailable = capabilities.history_contract == "paged-v1" || capabilities.features.contains("paged_history")
@@ -706,10 +774,11 @@ extension DesktopModel {
             if !capabilities.features.contains("entry_agent_permissions") { entryPermissionRows = nil }
         } catch {
             guard connected && generation == imageGeneration else { return }
+            capabilitiesLoaded = false
+            guard !Task.isCancelled, !DesktopNotice.isCancelled(error) else { return }
             recoveryAvailable = false; memoryRetryAvailable = false
             archiveAvailable = false; pagedHistoryAvailable = false; pagedConversationListAvailable = false
             imageAttachmentsAvailable = false; asyncTurnsAvailable = false; multipleActivitiesAvailable = false
-            capabilitiesLoaded = false
         }
     }
 
@@ -797,7 +866,8 @@ extension DesktopModel {
             }
             imageDrafts[key, default: []].append(image)
             if key != "new" { startImageUpload(image.id, for: key) }
-        } catch { self.error = error.localizedDescription }
+            finishAction(.attach)
+        } catch { actionNotice = .failure(.attach, error) }
     }
 
     func addImageFile(_ url: URL, to key: String) {
@@ -849,7 +919,7 @@ extension DesktopModel {
                 self.changeImage(id, in: key) { $0.attachment = metadata; $0.state = .ready }
             } catch {
                 guard !Task.isCancelled, generation == self.imageGeneration else { return }
-                self.changeImage(id, in: key) { $0.state = .failed(error.localizedDescription) }
+                self.changeImage(id, in: key) { $0.state = .failed(DesktopNotice.failure(.upload, error).detail) }
             }
         }
         uploadTasks[id] = task
