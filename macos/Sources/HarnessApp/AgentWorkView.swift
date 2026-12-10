@@ -3,6 +3,7 @@ import SwiftUI
 /// State belongs to the initiating message. Engineering completion never implies delivery.
 struct AgentWorkView: View {
     @EnvironmentObject var model: DesktopModel
+    @Environment(\.assistantProfile) private var profile
     let message: ChatMessage
     let conversationID: String
     var detailsOnly = false
@@ -32,7 +33,7 @@ struct AgentWorkView: View {
                     StatusBadge(indicator: turn.active ? .thinking : turn.status == "awaiting_user" ? .listening :
                         ["failed", "needs_reconciliation"].contains(turn.status) ? .puzzled : .satisfied,
                         diameter: 26, animated: turn.active)
-                    Text("SAM · \(turn.label)").fontWeight(.medium)
+                    Text("\(profile.name(or: "SAM")) · \(turn.label)").fontWeight(.medium).lineLimit(1)
                     Spacer()
                 }.accessibilityIdentifier("reception-\(turn.turn_id)") }
                 if turn.status == "needs_reconciliation" {

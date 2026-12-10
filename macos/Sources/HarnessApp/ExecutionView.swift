@@ -2,6 +2,7 @@ import SwiftUI
 
 /// A persistent account of public backend activity, attached to its initiating message.
 struct ExecutionView: View {
+    @Environment(\.assistantProfile) private var profile
     @EnvironmentObject var model: DesktopModel
     let execution: ExecutionRecord
     let conversationID: String
@@ -28,8 +29,8 @@ struct ExecutionView: View {
             } label: {
                 HStack(spacing: 8) {
                     StatusBadge(indicator: AgentStateResolver.execution(execution), diameter: 30)
-                    Text("SAM · \(execution.label)").fontWeight(.medium)
-                        .accessibilityLabel("SAM · \(execution.label) · \(AgentStateResolver.execution(execution).title)")
+                    Text("\(profile.name(or: "SAM")) · \(execution.label)").fontWeight(.medium).lineLimit(1)
+                        .accessibilityLabel("\(profile.name(or: "SAM")) · \(execution.label) · \(AgentStateResolver.execution(execution).title)")
                     Spacer()
                     if execution.active {
                         TimelineView(.periodic(from: .now, by: 1)) { context in

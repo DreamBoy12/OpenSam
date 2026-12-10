@@ -61,6 +61,20 @@ extension EnvironmentValues {
 
 @MainActor final class ThemeStore: ObservableObject {
     private let defaults: UserDefaults
+    private static let nameKey = "opensam.profile.name"
+    private static let avatarKey = "opensam.profile.avatar"
+    @Published var assistantName: String {
+        didSet {
+            let name = assistantName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.isEmpty { defaults.removeObject(forKey: Self.nameKey) }
+            else { defaults.set(name, forKey: Self.nameKey) }
+        }
+    }
+    @Published private(set) var assistantAvatar: NSImage?
+    @Published private(set) var importingAvatar = false
+    var assistantProfile: AssistantProfile {
+        AssistantProfile(customName: assistantName.trimmingCharacters(in: .whitespacesAndNewlines), avatar: assistantAvatar)
+    }
     @Published var mode: AppearanceMode {
         didSet { defaults.set(mode.rawValue, forKey: "appearance.mode"); applyAppearance() }
     }
@@ -69,8 +83,23 @@ extension EnvironmentValues {
     }
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        assistantName = defaults.string(forKey: Self.nameKey) ?? ""
+        assistantAvatar = defaults.data(forKey: Self.avatarKey).flatMap(NSImage.init(data:))
         mode = AppearanceMode(rawValue: defaults.string(forKey: "appearance.mode") ?? "") ?? ProductProfile.defaultAppearance
         accent = AccentStyle(rawValue: defaults.string(forKey: "appearance.accent") ?? "") ?? .neutral
+    }
+    func importAvatar(from url: URL) async throws {
+        guard !importingAvatar else { return }
+        importingAvatar = true
+        defer { importingAvatar = false }
+        let png = try await Task.detached(priority: .userInitiated) { try AvatarThumbnail.read(url) }.value
+        guard let image = NSImage(data: png) else { throw CocoaError(.fileReadCorruptFile) }
+        defaults.set(png, forKey: Self.avatarKey)
+        assistantAvatar = image
+    }
+    func removeAvatar() {
+        defaults.removeObject(forKey: Self.avatarKey)
+        assistantAvatar = nil
     }
     func applyAppearance() { NSApplication.shared.appearance = mode.appearance }
 }
@@ -136,6 +165,7 @@ struct ThemeRoot: ViewModifier {
         content.preferredColorScheme(theme.mode.scheme)
             .tint(theme.accent.color).accentColor(theme.accent.color)
             .environment(\.workspaceAccent, theme.accent)
+            .environment(\.assistantProfile, theme.assistantProfile)
             .onAppear { theme.applyAppearance() }
     }
 }
@@ -149,11 +179,11 @@ struct AppearanceView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("外观").font(.system(size: embedded ? 28 : 24, weight: .medium))
-                    Text("让你的 SAM 工作区看起来更顺眼。").font(.system(size: 13)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if let close { Button("完成", action: close).keyboardShortcut(.cancelAction) }
             }
+            AssistantProfileSettings()
             VStack(alignment: .leading, spacing: 14) {
                 Text("主题").font(.system(size: 13, weight: .semibold))
                 HStack(spacing: 14) {

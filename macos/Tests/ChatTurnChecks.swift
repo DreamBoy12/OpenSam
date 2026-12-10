@@ -28,6 +28,13 @@ import Foundation
         precondition(combined.count == 1 && combined[0].answers.map(\.id) == [11,12], "Reception and engineering share exactly one assistant header")
         precondition(combined[0].work?.jobs?.first?.delivery_status == "unknown", "Grouping must preserve delivery uncertainty")
         precondition(ChatTurnDisplay.group([]).isEmpty)
-        print("8 turn grouping checks passed")
+        let worker = ChatMessage(id: 13, role: "assistant", sender_id: "agent:worker", sender_name: "独立执行者",
+                                 corp_id: "", text: "", files: [], status: "generated", created_at: 1, execution: nil)
+        let builtin = ChatMessage(id: 14, role: "assistant", sender_id: "agent:sam-loop1", sender_name: "SAM1",
+                                  corp_id: "", text: "", files: [], status: "generated", created_at: 1, execution: nil)
+        precondition(!first.usesAssistantProfile(builtinSenderID: nil) && signed.usesAssistantProfile(builtinSenderID: nil))
+        precondition(builtin.usesAssistantProfile(builtinSenderID: "agent:sam-loop1"))
+        precondition(!worker.usesAssistantProfile(builtinSenderID: "agent:sam-loop1") && worker.author == "独立执行者")
+        print("Turn grouping and assistant identity checks passed")
     }
 }

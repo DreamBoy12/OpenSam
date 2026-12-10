@@ -137,32 +137,38 @@ struct StatusBadge: View {
 
 /// Compact mark used beside messages and channels.
 struct AgentIdentityMark: View {
+    @Environment(\.assistantProfile) private var profile
     var diameter: CGFloat = 20
     var indicator: AgentState = .idle
-    var body: some View { StatusBadge(indicator: indicator, diameter: diameter).accessibilityHidden(true) }
+    var usesProfile = false
+    var body: some View {
+        Group {
+            if usesProfile, profile.avatar != nil {
+                AgentIdentity(diameter: diameter, indicator: indicator)
+            } else {
+                StatusBadge(indicator: indicator, diameter: diameter)
+            }
+        }.accessibilityHidden(true)
+    }
 }
 
 /// Static avatar used in the sidebar and welcome screen.
 struct AgentIdentity: View {
+    @Environment(\.assistantProfile) private var profile
     var diameter: CGFloat = 180
     var indicator: AgentState = .idle
     var active = true
     var listening = false
-    var onDoubleTap: (() -> Void)? = nil
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            Circle().fill(Color.accentColor.opacity(0.12))
-                .overlay(Circle().stroke(Color.accentColor.opacity(0.35), lineWidth: 1))
-                .overlay(Text("SAM").font(.system(size: diameter * 0.24, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color.accentColor))
-                .frame(width: diameter, height: diameter)
-            StatusBadge(indicator: indicator, diameter: max(14, diameter * 0.26))
+            AssistantPortrait(profile: profile, diameter: diameter)
+            StatusBadge(indicator: indicator, diameter: max(10, diameter * 0.26))
                 .background(Circle().fill(Palette.paper))
+                .allowsHitTesting(false)
         }
         .contentShape(Circle())
-        .onTapGesture(count: 2) { onDoubleTap?() }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("SAM · \(indicator.title)")
+        .accessibilityLabel("\(profile.name(or: "SAM")) · \(indicator.title)")
     }
 }

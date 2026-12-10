@@ -6,7 +6,7 @@ trap 'rm -rf "$CHECK_DIR"' EXIT
 TARGET="$(uname -m)-apple-macosx13.0"
 swiftc -parse-as-library -target "$TARGET" \
   Sources/HarnessApp/DesktopProtocol.swift Sources/HarnessApp/HistorySync.swift Sources/HarnessApp/Models.swift Sources/HarnessApp/Theme.swift \
-  Sources/HarnessApp/{WorkspaceGlass,WorkspacePanels,ImageAttachments}.swift Tests/ImageAttachmentChecks.swift \
+  Sources/HarnessApp/{AssistantProfile,WorkspaceGlass,WorkspacePanels,ImageAttachments}.swift Tests/ImageAttachmentChecks.swift \
   -o "$CHECK_DIR/image-checks"
 "$CHECK_DIR/image-checks"
 

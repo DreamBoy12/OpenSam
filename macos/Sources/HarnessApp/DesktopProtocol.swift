@@ -140,6 +140,9 @@ struct ChatMessage: Codable, Identifiable, Equatable {
         return text.isEmpty ? footer : text + "\n\n" + footer
     }
     var showsAgentWork: Bool { role == "user" ? reception != nil || !(jobs ?? []).isEmpty : reception == nil && !(jobs ?? []).isEmpty }
+    func usesAssistantProfile(builtinSenderID: String?) -> Bool {
+        role == "assistant" && (!sender_id.hasPrefix("agent:") || sender_id == builtinSenderID)
+    }
     // Present the current assistant name without rewriting historical message data.
     var author: String {
         if role == "assistant" { return sender_id.hasPrefix("agent:") ? sender_name : "SAM" }

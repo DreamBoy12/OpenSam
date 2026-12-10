@@ -36,6 +36,7 @@ final class DesktopModel: ObservableObject {
     @Published var feishuLocalFollowupsAvailable = false
     @Published var documentWatchAvailable = false
     @Published var desktopAgents: DesktopAgentSettings?
+    var builtinSenderID: String? { desktopAgents?.agents.first { $0.kind == "loop" }.map { "agent:" + $0.id } }
     @Published var archiveAvailable = false
     @Published var pagedHistoryAvailable = false
     @Published var pagedConversationListAvailable = false

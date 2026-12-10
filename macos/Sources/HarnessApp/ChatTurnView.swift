@@ -3,6 +3,7 @@ import SwiftUI
 /// A question has one assistant header, shared by reception, engineering and answers.
 struct ChatTurnView: View {
     @EnvironmentObject var model: DesktopModel
+    @Environment(\.assistantProfile) private var profile
     let turn: ChatTurnDisplay
     let conversationID: String?
     let commentDocument: FeishuCommentDocument?
@@ -21,7 +22,11 @@ struct ChatTurnView: View {
     }
     private var active: Bool { reception?.active == true || jobs.contains { $0.active } || work?.execution?.active == true }
     private var hasDetails: Bool { reception != nil || !jobs.isEmpty || work?.execution != nil }
-    private var author: String { turn.answers.first?.author ?? "SAM" }
+    private var usesProfile: Bool { turn.answers.first?.usesAssistantProfile(builtinSenderID: model.builtinSenderID) ?? true }
+    private var author: String {
+        let name = turn.answers.first?.author ?? "SAM"
+        return usesProfile ? profile.name(or: name) : name
+    }
     private var status: String {
         if let job = jobs.first(where: { $0.active }) { return job.label }
         if let job = jobs.first(where: { ["failed", "needs_reconciliation"].contains($0.status) }) { return job.label }
@@ -47,8 +52,8 @@ struct ChatTurnView: View {
                     HStack(spacing: 8) {
                         Button { if hasDetails { expanded.toggle() } } label: {
                             HStack(spacing: 8) {
-                                AgentIdentityMark(diameter: 28, indicator: indicator)
-                                Text(author).fontWeight(.semibold)
+                                AgentIdentityMark(diameter: 28, indicator: indicator, usesProfile: usesProfile)
+                                Text(verbatim: author).fontWeight(.semibold).lineLimit(1)
                                 if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
                                 if let execution = work?.execution {
                                     if execution.active {

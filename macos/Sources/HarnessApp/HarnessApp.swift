@@ -33,6 +33,7 @@ struct HarnessApp: App {
     var body: some Scene {
         WindowGroup("CyberSAM") {
             WorkspaceView().frame(minWidth: 980, minHeight: 680)
+                .navigationTitle(theme.assistantProfile.name(or: "CyberSAM"))
                 .modifier(ThemeRoot()).environmentObject(model).environmentObject(theme).environmentObject(navigation)
                 .environmentObject(panels)
                 .onAppear {
@@ -65,6 +66,7 @@ struct HarnessApp: App {
 }
 
 struct WorkspaceView: View {
+    @Environment(\.assistantProfile) private var profile
     private static let minimumSidebarWidth: CGFloat = 224
     private static let maximumSidebarWidth: CGFloat = 480
     private static let minimumConversationWidth: CGFloat = 540
@@ -80,6 +82,7 @@ struct WorkspaceView: View {
     @AppStorage("workspaceSidebarWidth") private var sidebarWidth = 252.0
     @GestureState private var sidebarDrag: CGFloat? = nil
     @State private var dividerHovered = false
+    @State private var avatarHovered = false
     @State private var appActive = NSApp?.isActive ?? true
     @State private var pollWake = 0
     var filtered: [Conversation] {
@@ -307,12 +310,29 @@ struct WorkspaceView: View {
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(spacing: 6) {
-                AgentIdentity(diameter: 84, indicator: agentStatus.indicator, active: identityActive, onDoubleTap: openNewConversation)
-                    .help("双击打开新对话（⌘N）")
+                AgentIdentity(diameter: 84, indicator: agentStatus.indicator, active: identityActive)
+                    .overlay(alignment: .topTrailing) {
+                        if avatarHovered {
+                            Image(systemName: "pencil.circle.fill").symbolRenderingMode(.palette)
+                                .foregroundStyle(Palette.paper, Color.accentColor)
+                                .font(.system(size: 19)).allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    .onHover { avatarHovered = $0 }
+                    .gesture(TapGesture(count: 2).onEnded { openNewConversation() }
+                        .exclusively(before: TapGesture().onEnded { navigation.select(.appearance) }))
+                    .help("单击编辑头像和名称，双击打开新对话（⌘N）")
+                    .accessibilityLabel("编辑头像和名称")
+                    .accessibilityValue("\(profile.name(or: "CyberSAM")) · \(agentStatus.label)")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { navigation.select(.appearance) }
+                    .accessibilityAction(named: "新建对话") { openNewConversation() }
                 HStack(alignment: .center, spacing: 10) {
                     ConnectedAppIcons(connected: model.connected, reliable: model.bridgeError == nil, bridge: model.bridge)
-                    Text("CyberSAM").font(.system(size: 21, weight: .semibold, design: .rounded))
+                    Text(verbatim: profile.name(or: "CyberSAM")).font(.system(size: 21, weight: .semibold, design: .rounded))
+                        .lineLimit(1).truncationMode(.tail)
                     Text(agentStatus.label).font(.system(size: 12)).foregroundStyle(.secondary)
+                        .fixedSize()
                         .accessibilityLabel("AI 状态：\(agentStatus.label)")
                 }
                 .contentShape(Rectangle())
@@ -346,7 +366,8 @@ struct WorkspaceView: View {
                                     }
                                 }.frame(height: 22)
                                 HStack {
-                                    Text("\(item.source) · \(item.kind)")
+                                    Text("\(item.source) · \(item.platform == "desktop" ? profile.name(or: item.kind) : item.kind)")
+                                        .lineLimit(1)
                                     Spacer()
                                     Text(Date(timeIntervalSince1970: item.updated_at), style: .time)
                                 }.font(.system(size: 10)).foregroundStyle(selected ? Palette.controlHint : Color.secondary)
@@ -375,6 +396,7 @@ struct WorkspaceView: View {
 }
 
 struct ChatView: View {
+    @Environment(\.assistantProfile) private var profile
     @EnvironmentObject var model: DesktopModel
     @State private var composing = false
     @State private var mentionFocusActive = false
@@ -416,6 +438,10 @@ struct ChatView: View {
             (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasImages) &&
             (conversation?.session_id != "" || model.acceptsImages(in: draftKey) || supportsLocalFollowup)
     }
+    private func agentLabel(_ agent: DesktopAgentEntry) -> String {
+        let name = agent.name.isEmpty ? "@\(agent.alias)" : agent.name
+        return agent.kind == "loop" ? profile.name(or: name) : name
+    }
     var empty: Bool { conversation == nil || model.messages.isEmpty && !model.loadingMessages && !sendingHere }
     private var commentDocument: FeishuCommentDocument? {
         conversation.flatMap { FeishuCommentDocument(conversation: $0) }
@@ -456,9 +482,9 @@ struct ChatView: View {
                         VStack(spacing: 14) {
                             AgentIdentity(diameter: 112, indicator: welcomeIndicator ?? currentIndicator,
                                           active: identityActive).padding(.bottom, 2)
-                            Text("SAM，你的数字分身，随时待命").font(.system(size: 12)).foregroundStyle(.secondary)
+                            Text("\(profile.name(or: "SAM"))，你的数字分身，随时待命").font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                             Text("今天，从哪件事开始？").font(.system(size: 30, weight: .medium))
-                            Text("继续一段对话，整理一个想法，或把下一件事交给 SAM。").font(.system(size: 13)).foregroundStyle(.secondary)
+                            Text("继续一段对话，整理一个想法，或把下一件事交给 \(profile.name(or: "SAM"))。").font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(2)
                         }.padding(.bottom, 32)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -625,7 +651,7 @@ struct ChatView: View {
                 if hasImages { DraftImageStrip(draftKey: draftKey).frame(height: 136) }
                 ZStack(alignment: .topLeading) {
                     if draft.isEmpty && !hasPendingInput {
-                        Text("给 CyberSAM 发消息…")
+                        Text("给 \(profile.name(or: "CyberSAM")) 发消息…").lineLimit(1)
                             .font(.system(size: 14)).foregroundStyle(Palette.controlHint)
                             .padding(.leading, 5).allowsHitTesting(false).accessibilityHidden(true)
                     }
@@ -673,7 +699,8 @@ struct ChatView: View {
                        let settings = model.desktopAgents {
                         if let targeted = ComposerMention.activeLeadingAgent(in: draft, settings: settings) {
                             HStack(spacing: 5) {
-                                Text("本条 · " + (targeted.name.isEmpty ? "@\(targeted.alias)" : targeted.name))
+                                Text("本条 · " + agentLabel(targeted))
+                                    .lineLimit(1)
                                     .foregroundStyle(Color.accentColor)
                                     .fontWeight(.medium)
                                 Button {
@@ -691,12 +718,13 @@ struct ChatView: View {
                             .padding(.horizontal, 8).padding(.vertical, 3)
                             .workspaceGlass(in: Capsule(), highlighted: true)
                         } else {
-                            Text("默认 · " + (settings.agents.first { $0.id == settings.default_id }?.name ?? "Agent"))
-                                .foregroundStyle(.secondary)
+                            let agent = settings.agents.first { $0.id == settings.default_id }
+                            Text("默认 · " + (agent.map(agentLabel) ?? "Agent"))
+                                .foregroundStyle(.secondary).lineLimit(1)
                         }
                         Menu {
                             ForEach(settings.agents.filter(\.enabled)) { agent in
-                                Button("\(agent.name)  @\(agent.alias)") {
+                                Button("\(agentLabel(agent))  @\(agent.alias)") {
                                     applyMention(agent, token: activeMentionToken, settings: settings)
                                 }.disabled(!ComposerMention.isSelectable(agent, in: settings))
                             }
@@ -709,7 +737,7 @@ struct ChatView: View {
                         .workspaceGlass(in: Capsule())
                         .help("为当前消息指定回复 Agent（也可直接输入 @）")
                     } else {
-                        Text("本地 SAM")
+                        Text("本地 \(profile.name(or: "SAM"))").lineLimit(1)
                         Text("沿用对话上下文").foregroundStyle(.tertiary)
                     }
                     Spacer()
@@ -874,6 +902,8 @@ struct CopyMessageButton: View {
 }
 
 struct MessageRow: View {
+    @EnvironmentObject private var model: DesktopModel
+    @Environment(\.assistantProfile) private var profile
     @EnvironmentObject private var panels: WorkspacePanels
     let message: ChatMessage
     var conversationID: String? = nil
@@ -881,6 +911,8 @@ struct MessageRow: View {
     var commentDocument: FeishuCommentDocument? = nil
     var platformSource: String = "本机"
     var assistant: Bool { message.role == "assistant" }
+    private var usesProfile: Bool { message.usesAssistantProfile(builtinSenderID: model.builtinSenderID) }
+    private var author: String { usesProfile ? profile.name(or: message.author) : message.author }
     private var isLocalSender: Bool { message.sender_id == "local-owner" }
     private var senderIndicator: Color { isLocalSender ? Palette.localMessage : Palette.platformMessage }
     private var senderBadgeLabel: String {
@@ -894,11 +926,11 @@ struct MessageRow: View {
         return stored + message.files.compactMap(HistoryImageSource.savedImageURL).map(HistoryImageSource.savedFile)
     }
     private var authorButton: some View {
-        Button(message.author) {
+        Button(author) {
             panels.present(dismissOnOutsideTap: true) { close in
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text(message.author).font(.headline)
+                        Text(verbatim: author).font(.headline)
                         Spacer()
                         Button("关闭", action: close).keyboardShortcut(.cancelAction)
                     }
@@ -925,7 +957,8 @@ struct MessageRow: View {
             if showsHeader {
                 if assistant {
                     HStack(spacing: 8) {
-                        AgentIdentityMark(diameter: 28, indicator: message.status == "failed" ? .error : .satisfied)
+                        AgentIdentityMark(diameter: 28, indicator: message.status == "failed" ? .error : .satisfied,
+                                          usesProfile: usesProfile)
                         authorButton
                         Text(Date(timeIntervalSince1970: message.created_at), style: .time).font(.caption2).foregroundStyle(.tertiary)
                         Spacer()

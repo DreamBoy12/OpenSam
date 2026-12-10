@@ -30,8 +30,9 @@ struct HistoryLayoutChecks {
             ]
         }
         let view = ChatView(conversation: conversation, identityActive: false)
+            .environment(\.assistantProfile, AssistantProfile(customName: "本机测试助手"))
             .environmentObject(model)
-            .environmentObject(EmotionPresentation())
+            .environmentObject(WorkspacePanels())
             .environmentObject(ThemeStore())
             .frame(width: 880, height: 780)
         let host = NSHostingView(rootView: view)
