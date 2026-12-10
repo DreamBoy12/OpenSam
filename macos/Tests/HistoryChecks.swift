@@ -20,12 +20,11 @@ struct HistoryChecks {
         await tests.testBridgeFailureDoesNotHideHistory()
         await tests.testHistoryFailurePreservesAlreadyLoadedRows()
         await tests.testFirstQuietPageRetainsOlderPagination()
-        await tests.testDocumentCommentFilterAcrossBridgeVersions()
+        await tests.testConversationFiltersAcrossBridgeVersions()
         tests.testAssistantRenamePreservesHistoricalAndUserIdentity()
         tests.testExecutionStatesAndLegacyHistory()
         tests.testLegacyConversationTitles()
-        tests.testCommentDocumentLinks()
-        print("8 history regression checks passed")
+        print("7 history regression checks passed")
     }
     @MainActor func model() -> DesktopModel {
         let config = URLSessionConfiguration.ephemeral
@@ -43,28 +42,6 @@ struct HistoryChecks {
         let named = Conversation(id: "g", platform: "feishu", chat_id: "oc_group", title: "研发群",
                                  is_direct: 0, session_id: "", updated_at: 0)
         precondition(legacy.displayTitle == "私聊会话" && named.displayTitle == "研发群")
-    }
-
-    func testCommentDocumentLinks() {
-        func document(_ platform: String, _ chatID: String) -> FeishuCommentDocument? {
-            FeishuCommentDocument(conversation: Conversation(
-                id: "c", platform: platform, chat_id: chatID, title: "飞书评论",
-                is_direct: 0, session_id: "", updated_at: 0))
-        }
-        let comment = document("feishu", "comment:ExampleToken:9007199254740993")!
-        precondition(comment.fallbackURL.absoluteString == "https://my.feishu.cn/docx/ExampleToken")
-        let trusted = URL(string: "https://team.feishu.cn/docx/ExampleToken")!
-        let untrusted = URL(string: "https://feishu.cn.example.org/docx/ExampleToken")!
-        let injectedQuery = URL(string: "https://team.feishu.cn/docx/ExampleToken?comment_id=other")!
-        let anchor = "?comment_id=9007199254740993&comment_type=0&comment_anchor=true"
-        precondition(comment.commentURL(from: trusted).absoluteString == trusted.absoluteString + anchor)
-        for inactiveLink in [nil, untrusted, injectedQuery] {
-            precondition(comment.commentURL(from: inactiveLink).absoluteString == comment.fallbackURL.absoluteString + anchor)
-        }
-        precondition(comment.trustedURL(URL(string: "https://team.feishu.cn/docx/Other")!) == nil)
-        precondition(document("feishu", "comment:bad/token:thread") == nil)
-        precondition(document("feishu", "comment:ExampleToken:bad&other") == nil)
-        precondition(document("desktop", "comment:ExampleToken:thread") == nil)
     }
 
     func testExecutionStatesAndLegacyHistory() {
@@ -129,24 +106,24 @@ struct HistoryChecks {
         precondition(model.hasOlder)
     }
 
-    @MainActor func testDocumentCommentFilterAcrossBridgeVersions() async {
-        let fixture = #"[{"id":"comment","platform":"feishu","chat_id":"comment:doc:thread","title":"物理","is_direct":0,"session_id":"","updated_at":1}]"#
+    @MainActor func testConversationFiltersAcrossBridgeVersions() async {
+        let fixture = #"[{"id":"comment","platform":"feishu","chat_id":"oc_chat","title":"物理","is_direct":0,"session_id":"","updated_at":1}]"#
         for categorized in [false, true] {
             let model = model()
-            model.updateListFilter(query: "物理", source: .documentComment)
+            model.updateListFilter(query: "物理", source: .group)
             HistoryProtocol.handler = { request in
                 switch request.url!.path {
                 case "/capabilities":
-                    let features = categorized ? #"["document_comment_history"]"# : "[]"
+                    let features = categorized ? #"["paged_conversations"]"# : "[]"
                     return (200, Data(#"{"history_contract":"paged-v1","features":\#(features)}"#.utf8))
                 case "/conversations" where !categorized:
                     return (200, Data(fixture.utf8))
                 case "/conversations/page" where categorized:
                     let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
-                    precondition(query.contains(URLQueryItem(name: "source", value: "document_comment")))
-                    precondition(query.contains(URLQueryItem(name: "separate_document_comments", value: "true")))
+                    precondition(query.contains(URLQueryItem(name: "source", value: "group")))
+                    precondition(!query.contains(where: { $0.name == "separate_document_comments" }))
                     precondition(query.contains(URLQueryItem(name: "q", value: "物理")))
-                    return (200, Data(#"{"items":\#(fixture),"has_more":false,"counts":{"all":1,"document_comment":1}}"#.utf8))
+                    return (200, Data(#"{"items":\#(fixture),"has_more":false,"counts":{"all":1,"group":1}}"#.utf8))
                 default:
                     return (500, Data())
                 }
@@ -155,8 +132,8 @@ struct HistoryChecks {
             precondition(model.pagedHistoryAvailable && model.pagedConversationListAvailable == categorized)
             precondition(model.historyLoaded && model.historyError == nil)
             precondition(model.conversations.count == 1)
-            precondition(ConversationSource.documentComment.matches(model.conversations[0]))
-            precondition(!ConversationSource.group.matches(model.conversations[0]))
+            precondition(ConversationSource.group.matches(model.conversations[0]))
+            precondition(!ConversationSource.direct.matches(model.conversations[0]))
         }
     }
 }

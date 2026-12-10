@@ -73,7 +73,6 @@ extension DesktopModel {
         url.queryItems = [
             URLQueryItem(name: "q", value: String(listQuery.prefix(200))),
             URLQueryItem(name: "source", value: listSource.rawValue),
-            URLQueryItem(name: "separate_document_comments", value: "true"),
         ]
         if more, let cursor = listCursor {
             url.queryItems?.append(URLQueryItem(name:"before_time",value:String(cursor.updated_at)))

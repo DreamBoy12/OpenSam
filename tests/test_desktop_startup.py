@@ -42,7 +42,7 @@ class DesktopStartupTests(unittest.TestCase):
                     self.assertIn("未启用飞书", client.post("/bridge/start").json()["detail"])
                     self.assertFalse((root / "args.json").exists())
                     receiver.write_text("dingtalk: {enabled: false}\n"
-                                        "feishu: {enabled: false, comments: {enabled: true}}\n")
+                                        "feishu: {enabled: true}\n")
                     with patch("im_bridge.desktop_server.require_safe_sqlite"):
                         response = client.post("/bridge/start")
                     self.assertEqual(response.status_code, 200, response.text)

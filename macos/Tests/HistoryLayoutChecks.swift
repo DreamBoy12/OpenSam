@@ -9,7 +9,6 @@ struct HistoryLayoutChecks {
         let model = DesktopModel()
         let conversation = Conversation(id: "sample", platform: "feishu", chat_id: "oc_sample",
             title: "合成会话", is_direct: 0, session_id: "", updated_at: 1)
-        model.feishuLocalFollowupsAvailable = true
         model.selection = conversation.id
         model.loadedConversation = conversation.id
         model.conversations = [conversation]

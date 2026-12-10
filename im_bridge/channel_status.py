@@ -45,12 +45,6 @@ class ChannelStatus:
                     row.update(result=result, result_at=time.time())
                 # The periodic heartbeat publishes these fields with the connection state.
 
-    def reconciliation(self, count, succeeded):
-        with self.lock:
-            row = self.channels.get("feishu_comments")
-            if row is not None:
-                row["reconciliation"] = dict(documents=count, checked=time.time(), succeeded=succeeded)
-
     def _write(self):
         data = dict(direct_allowed=self.direct_allowed, applied=self.applied, listener_store=self.listener_store, listener_scope=self.listener_scope, pid=self.pid, started=self.started, updated_at=time.time(), channels=list(self.channels.values()))
         temp = None
@@ -76,7 +70,7 @@ class ChannelStatus:
                             direct_allowed = any(not cfg.private_only or user["id"] == cfg.owner_open_id for user in policy["users"])
                         else:
                             direct_allowed = policy["direct_mode"] == "all"
-                        applied = {source: read_rule(db, source).revision for source in ("direct", "comments")}
+                        applied = {"direct": read_rule(db, "direct").revision}
                 except (OSError, sqlite3.Error, ValueError):
                     logging.getLogger(__name__).warning("Listener settings could not be confirmed")
             with self.lock:

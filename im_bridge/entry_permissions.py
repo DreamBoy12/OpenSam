@@ -24,7 +24,6 @@ class Entry:
 
 ENTRIES = (
     Entry("desktop", "桌面聊天", "OpenSam", "在本机聊天窗口发送消息。"),
-    Entry("history", "飞书日志", "本机", "从 App 阅读飞书历史后提问，回答只保存在本机。"),
     Entry("feishu_dm", "飞书私聊", "飞书", "在已接入的飞书私聊中回复原消息。"),
     Entry("feishu_group", "飞书群聊", "飞书", "通过群准入后，答复对群成员可见。"),
     Entry("dingtalk_dm", "钉钉私聊", "钉钉", "在已接入的钉钉私聊中回复原消息。"),
@@ -180,7 +179,7 @@ class EntryPermissions:
             raise HTTPException(404, "找不到此交互入口。")
         rule = edit.rule
         if rule is not None:
-            supported = {a.id for *_, a in slot_agents(settings) if a and a.enabled and supports(entry, a.kind)}
+            supported = {a.id for *_, a in slot_agents(settings) if a and a.enabled}
             if len(set(rule.allowed)) != len(rule.allowed) or set(rule.allowed) - supported:
                 raise HTTPException(422, "请只选择已启用且支持此入口的 Agent。")
             if (rule.allowed and rule.default_id not in rule.allowed) or (not rule.allowed and rule.default_id):
@@ -198,10 +197,6 @@ class EntryPermissions:
             db.execute("""INSERT INTO entry_agent_permissions VALUES(?,?,?)
                 ON CONFLICT(entry) DO UPDATE SET revision=excluded.revision,rule=excluded.rule""",
                 (entry, revision+1, rule.model_dump_json() if rule is not None else None))
-
-
-def supports(entry, kind):
-    return entry != "history" or kind == "codex"
 
 
 MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,159}")
@@ -283,12 +278,10 @@ def named_model(text, routes):
 
 
 def inherited(entry, settings, config):
-    candidates = [a for *_, a in slot_agents(settings) if a and a.enabled and supports(entry, a.kind)]
+    candidates = [a for *_, a in slot_agents(settings) if a and a.enabled]
     allowed = [a.id for a in candidates]
     sam = next((a.id for a in candidates if a.kind == "loop"), "")
-    if entry == "history":
-        default = next((a.id for a in candidates if a.kind == "codex"), "")
-    elif entry in {"desktop", "feishu_dm", "dingtalk_personal"} and sam:
+    if entry in {"desktop", "feishu_dm", "dingtalk_personal"} and sam:
         default = sam
     else:
         default = settings.default_id
@@ -333,7 +326,7 @@ def mount_entry_permissions(app, routes, config_path):
             agents.append(dict(slot=slot, id=agent.id if agent else slot, name=name,
                                alias=agent.alias if agent else alias, kind=kind, model=model,
                                models=models, custom_models=editable, enabled=bool(agent and agent.enabled),
-                               configured=agent is not None, supported=supports(entry.id, kind)))
+                               configured=agent is not None, supported=True))
         return dict(id=entry.id, name=entry.name, group=entry.group, detail=entry.detail, revision=revision,
                     inherited=saved is None, rule=rule.model_dump(), agents=agents)
 

@@ -39,7 +39,6 @@ CyberSAM 的日常接待、多轮澄清、图文理解与长上下文记忆由 D
 
 - **CLI 模式（推荐）**：安装 `lark-cli` 后在本机执行 `lark-cli config init --new` 完成个人 OAuth 浏览器授权，无需在配置文件写入 `app_secret`。
 - **SDK 模式**：在 [飞书开放平台](https://open.feishu.cn/) 创建你自己的自建应用，开启机器人能力与长连接事件（`im.message.receive_v1`），申请所需权限并发布，将你自己的 `app_id` 和 `app_secret` 填入本地 `config.yaml`（已被 `.gitignore` 忽略）。
-- **云文档评论监听（可选）**：需在你的飞书应用中额外开通云文档与评论相关权限，并在 `feishu.comments` 中配置你自己的 `bot_open_id`、文档白名单与作者白名单。
 
 ### 3.2 钉钉（DingTalk）
 

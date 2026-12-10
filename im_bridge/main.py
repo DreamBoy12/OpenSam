@@ -231,15 +231,6 @@ def main():
                 t = start_feishu(config, router)
                 if t:
                     threads.append(t)
-                if config.feishu.comments.enabled:
-                    from .feishu_comments import FeishuComments
-                    comments = FeishuComments(config, status=channel_status)
-                    comment_thread = threading.Thread(
-                        target=comments.start, name="feishu-document-comments", daemon=True)
-                    comment_thread.receiver = comments
-                    comment_thread.start()
-                    threads.append(comment_thread)
-
             if replies is not None:
                 replies.start()
 

@@ -53,17 +53,6 @@ feishu:
   owner_open_id: ""            # 当前飞书应用下的本人 open ID
   acknowledge_reaction: false  # 启用后用机器人身份在原消息下添加「收到」
   sender_display_names: {}    # 本机消息显示名，键为本应用下的 open_id，值为姓名
-  # 云文档划词评论。启用前核对机器人权限，并填写最小白名单。
-  comments:
-    enabled: false
-    transport: "event"       # event 需发布飞书事件；poll 每 15 秒查白名单 Docx
-    all_mentions: false     # event 可启用，接收所有可访问云文档中的真实 @
-    reconcile_catalog: ""    # 可选：含 entries(document_id,status) 的知识库 SQLite 绝对路径，只读 active Docx
-    text_mention: ""        # 仅 poll 可选。菜单中无机器人时，可登记纯文本前缀如 "@cyberSam"
-    bot_open_id: ""
-    documents: []            # Docx 文件 token，Wiki 页面请填写底层 obj_token
-    authors: []              # 同一飞书应用下可触发的评论作者 open_id
-    agents: []               # App Agent 设置中的 ID，例如 "codex"
 
 codex:
   mode: "cli"

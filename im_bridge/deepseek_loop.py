@@ -88,7 +88,7 @@ class AgentLoop:
               target_session="", read_scope=None):
         from .entry_permissions import entry_for
 
-        entry = "history" if read_scope and read_scope.surface == "本机历史续问" else entry_for(msg)
+        entry = entry_for(msg)
         if reply_as and msg.platform == "dingtalk":
             entry = "dingtalk_personal"
         permissions = self.routes.permissions
@@ -129,8 +129,6 @@ class AgentLoop:
                 raise LoopError("当前入口没有已授权的回复者。")
             builtin = next((a for a in agents if a.kind == "loop"), None)
             owner = verified_owner(self.routes.config, msg)
-            if private and body.startswith("分享给文档"):
-                return LoopRoute(builtin or agents[0], self.topics.release_excerpt(msg, source, body, owner), "command")
             topic_command = body.split(maxsplit=1)[0] == "/topic"
             if CONTROL.match(body) and not topic_command:
                 return self._route(msg, cid, source, text=body, read_scope=read_scope, **context)

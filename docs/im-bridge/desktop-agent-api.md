@@ -61,7 +61,6 @@ P6 取消幂等沿用 `agent_events` 的稳定 event ID，没有增加 schema �
 
 `GET /capabilities` 返回 `history_contract=paged-v1`。以 `GET /conversations/page` 打开列表，默认 50 条，最大 100 条。下一页同时传入上一页末项的 `before_time` 和 `before_id`。服务支持关键字 `q` 和来源 `source=all|desktop|group|direct`，返回 `items`、`has_more`、各来源的全局 `counts`。原列表及消息页接口继续可用。
 
-当能力列表包含 `document_comment_history` 时，传 `separate_document_comments=true` 可在群聊和私聊之外单列云文档评论，来源键为 `document_comment`。直接筛选 `source=document_comment` 时自动按此规则计数。旧客户端按原参数继续获得原分组结果。
 
 v1.25.0 的桌面列表和分页结果在 `title` 返回可读标题。搜索支持该标题、保留的原始标题及 `chat_id`，会话 ID 和分页游标沿用原字段。
 
@@ -72,3 +71,9 @@ v1.27.0 的消息页和历史增量为用户消息提供可选展示字段 `send
 首次读取 `GET /conversations/{cid}/history-sync` 返回最新 100 条和本会话游标。随后传 `cursor` 及客户端已加载的最早消息行号 `oldest`，按消息 ID 合并增量。空增量表示本页没有变化。游标过期、跨会话或变更量过大，服务返回 `reset=true` 和最新页，更早的历史可按 `/messages?before=行号` 重新加载。桌面按连接与选中会话丢弃迟到的响应。
 
 启用 `attachment_archives` 的后端还提供受桌面令牌保护的容量与归档路由。在设置的「会话详情」打开「附件空间」。查看容量、生成、导出、释放、恢复和修复的顺序及 HTTP 契约见[附件空间操作](file-attachments.md#附件空间与归档)。
+
+### 按入口选择 Agent
+
+桌面控制端在能力清单中提供 `entry_agent_permissions`。用 `GET /entry-agent-permissions` 读取六行配置，每行包含候选 Agent、允许的模型、默认回复者和当前修订号。用 `PUT /entry-agent-permissions/{entry_id}` 传入当前 `revision` 和 `rule` 保存选定入口。传入 `rule: null` 恢复继承。并发修改返回 409。
+
+可配置的入口是桌面聊天、飞书私聊、飞书群聊、钉钉私聊、钉钉群聊和钉钉群内本人待回。桌面读取飞书聊天记录时，回复在对应的飞书会话中发起。

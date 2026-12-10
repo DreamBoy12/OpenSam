@@ -6,7 +6,6 @@ struct ChatTurnView: View {
     @Environment(\.assistantProfile) private var profile
     let turn: ChatTurnDisplay
     let conversationID: String?
-    let commentDocument: FeishuCommentDocument?
     var platformSource: String = "本机"
     @State private var expanded = false
 
@@ -45,7 +44,7 @@ struct ChatTurnView: View {
         VStack(alignment: .leading, spacing: 18) {
             if let question = turn.question {
                 MessageRow(message: question, conversationID: conversationID,
-                           commentDocument: commentDocument, platformSource: platformSource)
+                           platformSource: platformSource)
             }
             if hasDetails || !turn.answers.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {

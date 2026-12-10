@@ -63,7 +63,6 @@ import UniformTypeIdentifiers
 
 enum ConversationSource: String, CaseIterable {
     case all, desktop, group, direct
-    case documentComment = "document_comment"
 
     var label: String {
         switch self {
@@ -71,7 +70,6 @@ enum ConversationSource: String, CaseIterable {
         case .desktop: return "本机"
         case .group: return "群聊"
         case .direct: return "单聊"
-        case .documentComment: return "云文档评论"
         }
     }
 
@@ -89,9 +87,9 @@ struct Conversation: Codable, Identifiable, Hashable {
     let session_id: String
     let updated_at: Double
     var source: String { platform == "desktop" ? "本机" : platform == "dingtalk" ? "钉钉" : platform == "weixin" ? "微信" : "飞书" }
+    var isArchivedDocumentThread: Bool { platform == "feishu" && chat_id.hasPrefix("comment:") }
     var historySource: ConversationSource {
         if platform == "desktop" { return .desktop }
-        if platform == "feishu" && chat_id.hasPrefix("comment:") { return .documentComment }
         return is_direct == 1 ? .direct : .group
     }
     var kind: String { historySource == .desktop ? "SAM" : historySource.label }
@@ -103,48 +101,6 @@ struct Conversation: Codable, Identifiable, Hashable {
             return historySource == .direct ? "私聊会话" : "群聊会话"
         }
         return name
-    }
-}
-
-struct FeishuCommentDocument {
-    let token: String
-    let fallbackURL: URL
-    private let commentID: String
-
-    init?(conversation: Conversation) {
-        guard conversation.historySource == .documentComment else { return nil }
-        let parts = conversation.chat_id.split(separator: ":", omittingEmptySubsequences: false)
-        let identifier = #"^[A-Za-z0-9_-]{1,128}\z"#
-        let paths = ["docx": "docx", "doc": "docs", "sheet": "sheets", "bitable": "base",
-                     "file": "file", "slides": "slides", "apps": "page"]
-        guard parts.count == 3 || parts.count == 4,
-              parts.dropFirst().allSatisfy({ $0.range(of: identifier, options: .regularExpression) != nil }),
-              let path = paths[parts.count == 3 ? "docx" : String(parts[1])] else { return nil }
-        let document = String(parts[parts.count - 2])
-        guard let fallback = URL(string: "https://my.feishu.cn/\(path)/\(document)") else { return nil }
-        token = document
-        commentID = String(parts[parts.count - 1])
-        fallbackURL = fallback
-    }
-
-    func trustedURL(_ url: URL) -> URL? {
-        guard url.scheme == "https", url.user == nil, url.password == nil,
-              url.port == nil || url.port == 443, let host = url.host,
-              ["feishu.cn", "larksuite.com"].contains(where: { host == $0 || host.hasSuffix("." + $0) }),
-              url.path == fallbackURL.path, url.query == nil, url.fragment == nil else { return nil }
-        return url
-    }
-
-    func commentURL(from documentURL: URL?) -> URL {
-        let base = documentURL.flatMap(trustedURL) ?? fallbackURL
-        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return base }
-        // Match the permalink copied from a Feishu Docx comment card.
-        components.queryItems = [
-            URLQueryItem(name: "comment_id", value: commentID),
-            URLQueryItem(name: "comment_type", value: "0"),
-            URLQueryItem(name: "comment_anchor", value: "true")
-        ]
-        return components.url ?? base
     }
 }
 

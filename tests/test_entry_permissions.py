@@ -15,7 +15,7 @@ from im_bridge.desktop_server import create_app
 from im_bridge.message_router import IncomingMessage, MessageRouter
 
 
-ROWS = ["桌面聊天", "飞书日志", "飞书私聊", "飞书群聊", "钉钉私聊", "钉钉群聊", "钉钉群内本人待回"]
+ROWS = ["桌面聊天", "飞书私聊", "飞书群聊", "钉钉私聊", "钉钉群聊", "钉钉群内本人待回"]
 COLUMNS = ["SAM", "Codex", "DeepSeek Harness", "TRAE 个人版"]
 
 
@@ -65,11 +65,10 @@ def test_catalog_persistence_conflict_and_restore(system):
     assert [row["name"] for row in rows] == ROWS
     assert all([a["name"] for a in row["agents"]] == COLUMNS for row in rows)
     assert [a["configured"] for a in rows[0]["agents"]] == [True, True, False, False]
-    assert [a["supported"] for a in rows[1]["agents"]] == [False, True, False, False]
     assert write(client, "desktop", rule("trae-personal", **{"trae-personal": ["m"]})).status_code == 422
     register(client)
     assert write(client, "desktop", rule("custom", custom=["bridge-model"])).status_code == 422
-    assert write(client, "history", rule("old-id", **{"old-id": ["bridge-model"]})).status_code == 422
+    assert write(client, "history", rule()).status_code == 404
     assert write(client, "desktop", rule("codex", codex=["服务默认"])).is_success
     assert write(client, "desktop", rule()).status_code == 409
     reopened, _ = start()
@@ -143,32 +142,6 @@ def test_im_rows_and_personal_identity(system, monkeypatch, loop):
     assert len(calls) == 5
 
 
-@pytest.mark.parametrize("loop", [True, False])
-def test_history_uses_readonly_model_and_stays_local(system, monkeypatch, loop):
-    start, _ = system
-    client, router = start(loop)
-    cfg = router.config.codex
-    cfg.cli_args = ["--model", "old"]
-    calls = []
-    def followup(agent, prompt, **kwargs):
-        calls.append((agent.config.cli_args, kwargs["authorization_text"]))
-        return AgentResult(True, text="本机答复")
-    monkeypatch.setattr("im_bridge.codex_client.CodexClient.execute_local_followup", followup)
-    msg = IncomingMessage("feishu", "旧记录", "text", "group", "reader", platform_msg_id="initial")
-    cid, _, _ = router.desktop_store.receive(msg)
-    path = f"/conversations/{cid}/messages"
-    assert write(client, "history", rule("codex", codex=["small", "large"])).is_success
-    assert write(client, "desktop", rule()).is_success
-    assert client.post(path, json={"local_followup": True, "text": "@codex[large] 请概括旧记录",
-                                   "client_message_id": "local"}).is_success
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        if any(m["text"] == "本机答复" for m in client.get(path).json()):
-            break
-        time.sleep(.03)
-    else:
-        pytest.fail("本机续问没有完成")
-    assert calls == [(["--model", "large"], "请概括旧记录")]
 
 
 def test_sam_checks_actual_model_and_topic_cannot_reuse_denied_agent(system, monkeypatch):
@@ -204,14 +177,14 @@ def test_independent_feishu_receiver_writes_its_own_store(system, tmp_path):
     cfg.independent_feishu_config = str(path)
     client, router = start()
     assert write(client, "feishu_group", rule("codex", codex=["secondary"])).is_success
-    assert write(client, "history", rule("codex", codex=["local"])).is_success
+    assert write(client, "desktop", rule("codex", codex=["local"])).is_success
     rows = {r["id"]: r for r in client.get("/entry-agent-permissions").json()["entries"]}
     assert rows["feishu_group"]["rule"]["models"]["codex"]["default"] == "secondary"
     assert router.agent_routing.permissions.get("feishu_group") == (0, None)
-    assert router.agent_routing.permissions.get("history")[0] == 1
+    assert router.agent_routing.permissions.get("desktop")[0] == 1
 
     path.unlink()
     rows = {r["id"]: r for r in client.get("/entry-agent-permissions").json()["entries"]}
     assert "独立飞书" in rows["feishu_dm"]["unavailable"]
-    assert rows["history"]["revision"] == 1
+    assert rows["desktop"]["revision"] == 1
     assert write(client, "feishu_dm", rule()).status_code == 409

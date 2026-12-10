@@ -33,7 +33,6 @@ final class DesktopModel: ObservableObject {
     @Published var importingImages: [String: UUID] = [:]
     @Published var imageAttachmentsAvailable = false
     @Published var desktopAgentRoutingAvailable = false
-    @Published var feishuLocalFollowupsAvailable = false
     @Published var documentWatchAvailable = false
     @Published var desktopAgents: DesktopAgentSettings?
     @Published var entryPermissionRows: [EntryPermissionRow]?
@@ -117,9 +116,6 @@ final class DesktopModel: ObservableObject {
             || tasksByConversation.values.contains { $0.values.contains(where: \.active) }
     }
 
-    func supportsFeishuLocalFollowup(_ conversation: Conversation?) -> Bool {
-        feishuLocalFollowupsAvailable && conversation?.platform == "feishu"
-    }
     @discardableResult private func remember(_ turn: ReceptionTurn) -> ReceptionTurn {
         if let current = turnsByConversation[turn.conversation_id]?[turn.turn_id], current.updated_at > turn.updated_at { return current }
         turnsByConversation[turn.conversation_id, default: [:]][turn.turn_id] = turn
@@ -307,7 +303,6 @@ final class DesktopModel: ObservableObject {
         imageAttachmentsAvailable = false; asyncTurnsAvailable = false; multipleActivitiesAvailable = false; capabilitiesLoaded = false
         desktopAgentRoutingAvailable = false; desktopAgents = nil
         entryPermissionRows = nil
-        feishuLocalFollowupsAvailable = false
         documentWatchAvailable = false
         workItems = []; workItemsError = nil
     }
@@ -332,7 +327,8 @@ final class DesktopModel: ObservableObject {
             if pagedConversationListAvailable {
                 try await refreshConversationPage()
             } else {
-                let items: [Conversation] = try await request("/conversations")
+                let received: [Conversation] = try await request("/conversations")
+                let items = received.filter { !$0.isArchivedDocumentThread }
                 guard connected && generation == imageGeneration else { return }
                 if conversations != items { conversations = items }
             }
@@ -587,9 +583,9 @@ final class DesktopModel: ObservableObject {
             let hasImages = !imageIDs.isEmpty
             let conversation = conversations.first { $0.id == cid } ?? (cachedSelection?.id == cid ? cachedSelection : nil)
             let routesAgents = desktopAgentRoutingAvailable && conversation?.platform == "desktop"
-            let localFollowup = supportsFeishuLocalFollowup(conversation)
+            guard conversation?.platform != "feishu" else { throw APIError(message: "请在对应的飞书私聊或群聊中回复。") }
             var reply: ChatMessage?
-            var useAsyncTurns = asyncTurnsAvailable && !localFollowup
+            var useAsyncTurns = asyncTurnsAvailable
             var body = try JSONEncoder().encode(["text": text])
             var parts: [[String: String]] = text.isEmpty ? [] : [["type": "text", "text": text]]
             if hasImages {
@@ -599,9 +595,9 @@ final class DesktopModel: ObservableObject {
                 guard !attachments.isEmpty, attachments.count == imageDrafts[cid]?.count else { throw APIError(message: "图片尚未准备好，请重试。") }
                 parts += attachments.map { ["type": "image", "attachment_id": $0.attachment_id] }
             }
-            if hasImages || useAsyncTurns || acceptsImages(in: cid) || routesAgents || localFollowup || pendingMessages[cid] != nil {
+            if hasImages || useAsyncTurns || acceptsImages(in: cid) || routesAgents || pendingMessages[cid] != nil {
                 let fingerprint = try JSONSerialization.data(withJSONObject: [
-                    "text": text, "parts": parts, "local_followup": localFollowup
+                    "text": text, "parts": parts
                 ], options: .sortedKeys)
                 if let previous = pendingMessages[cid], previous.fingerprint == fingerprint {
                     body = previous.body
@@ -609,8 +605,7 @@ final class DesktopModel: ObservableObject {
                 } else {
                     let key = UUID().uuidString
                     var payload: [String: Any] = ["client_message_id": key]
-                    if localFollowup { payload["local_followup"] = true }
-                    else if hasImages || !routesAgents { payload["parts"] = parts }
+                    if hasImages || !routesAgents { payload["parts"] = parts }
                     if !useAsyncTurns { payload["text"] = text }
                     body = try JSONSerialization.data(withJSONObject: payload)
                     pendingMessages[cid] = PendingMessage(fingerprint: fingerprint, key: key, body: body, usesAsyncTurns: useAsyncTurns)
@@ -632,8 +627,7 @@ final class DesktopModel: ObservableObject {
                 }
             } else {
                 let path = Self.conversationPath(cid) + "/messages"
-                let saved: MessageReceipt = try await request(path, method: "POST", body: body,
-                                                              timeout: localFollowup ? 10 : nil)
+                let saved: MessageReceipt = try await request(path, method: "POST", body: body)
                 guard saved.saved else { throw APIError(message: "消息尚未保存，请重试。") }
                 reply = saved.reply
             }
@@ -642,11 +636,7 @@ final class DesktopModel: ObservableObject {
             pendingMessages.removeValue(forKey: cid)
             if drafts[cid] == text { drafts[cid] = "" }
             submissionErrors[cid] = nil
-            if localFollowup {
-                if selection == cid { await loadMessages(cid, quietly: true) }
-            } else {
-                await refresh()
-            }
+            await refresh()
             return reply
         } catch {
             guard generation == imageGeneration else { throw CancellationError() }
@@ -697,13 +687,12 @@ extension DesktopModel {
             imageAttachmentsAvailable = capabilities.features.contains("image_attachments")
             archiveAvailable = capabilities.features.contains("attachment_archives")
             pagedHistoryAvailable = capabilities.history_contract == "paged-v1" || capabilities.features.contains("paged_history")
-            pagedConversationListAvailable = pagedHistoryAvailable && capabilities.features.contains("document_comment_history")
+            pagedConversationListAvailable = pagedHistoryAvailable && capabilities.features.contains("paged_conversations")
             recoveryAvailable = capabilities.features.contains("operator_recovery")
             memoryRetryAvailable = capabilities.features.contains("memory_retry")
             asyncTurnsAvailable = capabilities.features.contains("async_turns")
             multipleActivitiesAvailable = capabilities.features.contains("multiple_activities")
             desktopAgentRoutingAvailable = capabilities.features.contains("desktop_agent_routing")
-            feishuLocalFollowupsAvailable = capabilities.features.contains("feishu_local_followups")
             documentWatchAvailable = capabilities.features.contains("document_watch")
             if desktopAgentRoutingAvailable { try? await loadDesktopAgents() }
             if !capabilities.features.contains("entry_agent_permissions") { entryPermissionRows = nil }
@@ -712,7 +701,6 @@ extension DesktopModel {
             recoveryAvailable = false; memoryRetryAvailable = false
             archiveAvailable = false; pagedHistoryAvailable = false; pagedConversationListAvailable = false
             imageAttachmentsAvailable = false; asyncTurnsAvailable = false; multipleActivitiesAvailable = false
-            feishuLocalFollowupsAvailable = false
             capabilitiesLoaded = false
         }
     }

@@ -57,28 +57,6 @@ class DesktopStore:
                     message_key TEXT PRIMARY KEY, footer TEXT NOT NULL);
             """)
 
-            if config.agent.topic_routing:
-                self.group_document_history(db)
-
-    @staticmethod
-    def group_document_history(db):
-        """Keep original message keys and attachment owners while projecting one document timeline."""
-        db.execute("BEGIN IMMEDIATE")
-        for row in db.execute("""SELECT * FROM conversations WHERE platform='feishu'
-            AND chat_id GLOB 'comment:*' AND id NOT IN (SELECT member FROM document_history_members)
-            ORDER BY updated_at DESC""").fetchall():
-            parts = row["chat_id"].split(":")
-            if len(parts) not in (3,4) or not all(parts):
-                continue
-            chat = ":".join([*parts[:-1],"document"])
-            identity = json.dumps(["feishu",row["bot_instance"],chat,""],ensure_ascii=False)
-            group = hashlib.sha256(identity.encode()).hexdigest()[:32]
-            if group==row["id"]:
-                continue
-            db.execute("""INSERT OR IGNORE INTO conversations(id,platform,bot_instance,chat_id,title,is_direct,updated_at)
-                       VALUES(?,'feishu',?,?,?,0,?)""",(group,row["bot_instance"],chat,row["title"],row["updated_at"]))
-            db.execute("INSERT OR IGNORE INTO document_history_members VALUES(?,?)",(row["id"],group))
-
     @contextmanager
     def connect(self):
         db = sqlite3.connect(self.path, timeout=15)
@@ -182,33 +160,6 @@ class DesktopStore:
         with self.connect() as db:
             db.execute("UPDATE conversations SET session_id=? WHERE id=?", (session_id, cid))
 
-    def local_followup_context(self, cid, current_key, selection=None):
-        from .progress import safe_text
-        with self.connect() as db:
-            scoped = ""
-            params = [cid,current_key]
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='sam_task_routes'").fetchone() and db.execute(
-                    "SELECT 1 FROM sam_task_routes WHERE cid=? AND task<>'' LIMIT 1",(cid,)).fetchone():
-                if not selection or not selection.task:
-                    return []
-                scoped = """AND EXISTS (SELECT 1 FROM sam_task_routes r WHERE r.cid=m.conversation_id
-                    AND (m.message_key=r.source OR m.message_key=r.source||':reply') AND r.task=?
-                    AND json_extract(r.decision,'$.visibility')=? AND json_extract(r.decision,'$.revision')=?
-                    AND COALESCE(json_extract(r.decision,'$.generation'),0)=?)"""
-                params.extend([selection.task,selection.visibility,selection.revision,selection.generation])
-            rows = db.execute(f"""SELECT m.role,m.text,s.text AS quote
-                FROM chat_messages m LEFT JOIN executions e ON e.message_key=m.message_key
-                LEFT JOIN execution_steps s ON s.execution_id=e.id AND s.item_key='context' AND s.status='completed'
-                WHERE m.conversation_id=? AND m.id<(SELECT id FROM chat_messages WHERE message_key=?)
-                  AND m.role IN ('user','assistant') AND m.status IN ('generated','sent','delivered')
-                {scoped} ORDER BY m.id DESC LIMIT 16""",params).fetchall()
-        history = []
-        for row in reversed(rows):
-            entry = {"role": row["role"], "text": safe_text(row["text"], 1600)}
-            if row["quote"]:
-                entry["quote"] = safe_text(row["quote"], 1000)
-            history.append(entry)
-        return history
 
     def reception_history(self, cid, current_key, limit=60):
         """Return completed text pairs before this input, without attachment metadata.
@@ -286,7 +237,7 @@ class DesktopStore:
 
     def _conversation_rows(self, db, suffix, params):
         groups, people = {}, {}
-        visible = "WHERE c.id NOT IN (SELECT member FROM document_history_members)" if self.config.agent.topic_routing else ""
+        visible = "WHERE NOT (c.platform='feishu' AND c.chat_id GLOB 'comment:*')"
         for platform in IM_PLATFORMS:
             policy = self.policy(platform, db)
             groups.update({(platform, item["id"]): item.get("name") for item in policy["groups"]})
@@ -301,8 +252,7 @@ class DesktopStore:
         db.create_function("im_conversation_title", 9, title)
         rows = db.execute(f"""SELECT * FROM (
             SELECT c.*,
-                CASE WHEN c.platform NOT IN ('feishu','dingtalk')
-                        OR (c.platform='feishu' AND c.chat_id GLOB 'comment:*') THEN c.title
+                CASE WHEN c.platform NOT IN ('feishu','dingtalk') THEN c.title
                 ELSE im_conversation_title(c.platform,c.title,c.chat_id,c.is_direct,
                     opening.sender_id,opening.corp_id,
                     CASE WHEN c.is_direct=1 THEN (
@@ -323,15 +273,8 @@ class DesktopStore:
             result.append(item)
         return result
 
-    def conversation_page(self, before_time=None, before_id="", query="", source="all", limit=50,
-                          *, separate_document_comments=False):
-        comment_case = (
-            "WHEN platform='feishu' AND chat_id GLOB 'comment:*' THEN 'document_comment'"
-            if separate_document_comments or source == "document_comment" else ""
-        )
-        source_case = f"""CASE WHEN platform='desktop' THEN 'desktop'
-                          {comment_case}
-                          WHEN is_direct=1 THEN 'direct' ELSE 'group' END"""
+    def conversation_page(self, before_time=None, before_id="", query="", source="all", limit=50):
+        source_case = "CASE WHEN platform='desktop' THEN 'desktop' WHEN is_direct=1 THEN 'direct' ELSE 'group' END"
         clause = "1"
         params = []
         if source != "all":
@@ -347,7 +290,7 @@ class DesktopStore:
             db.execute("BEGIN")
             rows = self._conversation_rows(db, f"WHERE {clause} ORDER BY updated_at DESC,id DESC LIMIT ?",
                                            (*params,limit+1))
-            visible = "WHERE id NOT IN (SELECT member FROM document_history_members)" if self.config.agent.topic_routing else ""
+            visible = "WHERE NOT (platform='feishu' AND chat_id GLOB 'comment:*')"
             counts = dict(db.execute(f"SELECT {source_case} AS source,COUNT(*) FROM conversations {visible} GROUP BY source"))
         counts["all"] = sum(counts.values())
         return {"items":rows[:limit], "has_more":len(rows)>limit, "counts":counts}
@@ -370,7 +313,8 @@ class DesktopStore:
 
     def conversation(self, cid):
         with self.connect() as db:
-            row = db.execute("SELECT * FROM conversations WHERE id=?", (cid,)).fetchone()
+            row = db.execute("SELECT * FROM conversations WHERE id=? "
+                             "AND NOT (platform='feishu' AND chat_id GLOB 'comment:*')", (cid,)).fetchone()
         return dict(row) if row else None
 
     def messages(self, cid, before=0, limit=100, *, keys=None, oldest=0):

@@ -82,19 +82,6 @@ class DingTalkConfig:
 
 
 @dataclass
-class FeishuCommentConfig:
-    enabled: bool = False
-    bot_open_id: str = ""
-    documents: list[str] = field(default_factory=list)
-    authors: list[str] = field(default_factory=list)
-    agents: list[str] = field(default_factory=list)
-    transport: str = "event"
-    text_mention: str = ""
-    all_mentions: bool = False
-    reconcile_catalog: str = ""
-
-
-@dataclass
 class FeishuConfig:
     enabled: bool = True
     mode: str = "cli"                # "cli" (lark-cli, recommended) or "sdk" (lark-oapi, legacy)
@@ -118,7 +105,6 @@ class FeishuConfig:
     owner_open_id: str = ""
     acknowledge_reaction: bool = False
     sender_display_names: dict[str, str] = field(default_factory=dict)
-    comments: FeishuCommentConfig = field(default_factory=FeishuCommentConfig)
 
 
 @dataclass
@@ -396,7 +382,6 @@ def load_config(config_path: str | Path | None = None, *, resolve_credentials: b
         personal_reply_rules=[PersonalReplyRule(**rule)
                               for rule in dt_raw.get("personal_reply_rules", []) or []],
     )
-    comments = fs_raw.get("comments") or {}
     config.feishu = FeishuConfig(
         enabled=fs_raw.get("enabled", True),
         mode=fs_raw.get("mode", "cli"),
@@ -415,17 +400,6 @@ def load_config(config_path: str | Path | None = None, *, resolve_credentials: b
         acknowledge_reaction=fs_raw.get("acknowledge_reaction") is True,
         sender_display_names=(fs_raw["sender_display_names"]
                               if isinstance(fs_raw.get("sender_display_names"), dict) else {}),
-        comments=FeishuCommentConfig(
-            enabled=comments.get("enabled", False),
-            bot_open_id=comments.get("bot_open_id", ""),
-            documents=comments.get("documents", []),
-            authors=comments.get("authors", []),
-            agents=comments.get("agents", []),
-            transport=comments.get("transport", "event"),
-            reconcile_catalog=comments.get("reconcile_catalog", ""),
-            all_mentions=comments.get("all_mentions", False),
-            text_mention=comments.get("text_mention", ""),
-        ),
     )
     cli_raw = cx_raw.get("cli", {})
     api_raw_codex = cx_raw.get("api", {})
@@ -620,35 +594,6 @@ def validate_config(config: Config) -> list[str]:
             if not config.feishu.app_secret:
                 errors.append("feishu.app_secret is required when mode=sdk")
         # cli mode: app_id/app_secret not needed
-    comments = config.feishu.comments
-    if type(comments.enabled) is not bool:
-        errors.append("feishu.comments.enabled must be true or false")
-    elif comments.enabled:
-        if config.feishu.mode != "cli":
-            errors.append("feishu.comments requires Feishu CLI mode")
-        if config.agent.type.lower() != "codex" or config.codex.mode != "cli":
-            errors.append("feishu.comments requires the cyberSAM desktop Agent settings (Codex CLI base)")
-        if comments.transport not in ("event", "poll"):
-            errors.append("feishu.comments.transport must be event or poll")
-        if type(comments.all_mentions) is not bool or (comments.all_mentions and comments.transport != "event"):
-            errors.append("feishu.comments.all_mentions requires a boolean and event transport when enabled")
-        if not isinstance(comments.reconcile_catalog, str) or (comments.reconcile_catalog and not Path(comments.reconcile_catalog).is_absolute()):
-            errors.append("feishu.comments.reconcile_catalog must be an absolute database path")
-        mention = comments.text_mention
-        if not isinstance(mention, str) or (
-            mention and (comments.transport != "poll" or not re.fullmatch(r"@[A-Za-z0-9_-]{1,40}", mention))
-        ):
-            errors.append("feishu.comments.text_mention must be an optional @alias in poll mode")
-        if not isinstance(comments.bot_open_id, str) or not re.fullmatch(r"ou_[A-Za-z0-9_-]{1,100}", comments.bot_open_id):
-            errors.append("feishu.comments.bot_open_id must be the bot's open ID in this app")
-        for name, pattern in (("documents", r"[A-Za-z0-9]{1,100}"),
-                              ("authors", r"ou_[A-Za-z0-9_-]{1,100}"),
-                              ("agents", r"[A-Za-z0-9_-]{1,64}")):
-            values = getattr(comments, name)
-            if not isinstance(values, list) or (not values and (name == "agents" or not comments.all_mentions)) or any(
-                not isinstance(value, str) or not re.fullmatch(pattern, value) for value in values
-            ):
-                errors.append(f"feishu.comments.{name} must contain explicit IDs")
     return errors
 
 

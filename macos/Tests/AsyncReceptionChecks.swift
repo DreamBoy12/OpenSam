@@ -39,7 +39,7 @@ final class Requests {
         try await tests.testCancellationIsIdempotentAndNeverOptimistic()
         try await tests.testTaskDetailCannotRegressNewerHistoryOrCrossConversation()
         try await tests.testLegacyCapabilityFallback()
-        await tests.testFeishuLocalFollowupKeepsDraftUntilReceipt()
+        await tests.testFeishuHistoryDoesNotSubmit()
         try await tests.testRefreshRejectsPreviousConnectionScope()
         try await tests.testTurnPollingIsBoundedAndDoesNotBlockHistory()
         try await tests.testSameScopeReconnectPreservesUnknownImageBody()
@@ -301,7 +301,7 @@ final class Requests {
         precondition(posts.all[0].timeoutInterval == 660)
     }
 
-    @MainActor func testFeishuLocalFollowupKeepsDraftUntilReceipt() async {
+    @MainActor func testFeishuHistoryDoesNotSubmit() async {
         let model = model(async: false)
         let posts = Requests()
         let cid = "comment"
@@ -311,37 +311,13 @@ final class Requests {
         model.conversations = try! JSONDecoder().decode([Conversation].self, from: data([item]))
         model.selection = cid
         model.drafts[cid] = prompt
-        var savedRow = row(1, text: prompt)
-        savedRow["sender_id"] = "local-owner"
-        savedRow["execution"] = ["id": "run", "state": "running", "started_at": 1,
-            "updated_at": 1, "ended_at": NSNull(), "has_older_steps": false,
-            "steps": [["id": 1, "item_key": "local-followup-queue", "kind": "status",
-                       "title": "已保存", "text": "", "status": "running", "updated_at": 1]]]
-        let history = data([savedRow])
         ReceptionProtocol.handler = { request in
-            switch request.url!.path {
-            case "/capabilities": return (200, data(["features": ["feishu_local_followups"]]), 0)
-            case "/conversations": return (200, data([item]), 0)
-            case "/conversations/comment/messages" where request.httpMethod == "POST":
-                posts.append(request)
-                if posts.all.count == 1 { return (409, data(["detail": "上一条续问正在处理"]), 0) }
-                return (202, data(["saved": true]), 0)
-            case "/conversations/comment/messages": return (200, posts.all.count > 1 ? history : data([]), 0)
-            default: return standard(request, async: false)
-            }
+            if request.httpMethod == "POST" { posts.append(request) }
+            return standard(request, async: false)
         }
-        await model.refreshImageCapabilities()
-        precondition(model.supportsFeishuLocalFollowup(model.selected))
-        let busy = await model.send(prompt, cid: cid)
-        precondition(!busy && model.drafts[cid] == prompt && model.submissionErrors[cid] == "上一条续问正在处理")
-        let accepted = await model.send(prompt, cid: cid)
-        precondition(accepted && !model.isSending(cid) && model.drafts[cid] == "")
-        precondition(model.messages.last?.execution?.label == "等待本机 Agent")
-        precondition(posts.all.count == 2 && posts.all[1].timeoutInterval == 10)
-        let submitted = body(posts.all[1])
-        precondition(submitted["client_message_id"] as? String == body(posts.all[0])["client_message_id"] as? String)
-        precondition(submitted["local_followup"] as? Bool == true && submitted["text"] as? String == prompt)
-        precondition(submitted["parts"] == nil)
+        let sent = await model.send(prompt, cid: cid)
+        precondition(!sent)
+        precondition(posts.all.isEmpty && model.drafts[cid] == prompt)
     }
 
     @MainActor func testTaskDetailCannotRegressNewerHistoryOrCrossConversation() async throws {

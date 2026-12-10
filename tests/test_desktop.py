@@ -58,35 +58,29 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(len(self.client.get("/conversations").json()),4)
         self.assertEqual(self.client.get("/conversations/page?before_id=ccc").status_code,422)
 
-    def test_document_comment_filter_uses_saved_thread_identity(self):
+
+    def test_feishu_history_is_read_only_and_comment_threads_are_hidden(self):
+        features = self.client.get("/capabilities").json()["features"]
+        self.assertNotIn("document_comment_history", features)
+        self.assertNotIn("feishu_local_followups", features)
+        chat = IncomingMessage("feishu", "正常私聊", "text", "oc_test", "ou_test", is_direct=True)
+        cid, _, _ = self.store.receive(chat)
+        self.store.bind(cid, "existing-session")
+        route = f"/conversations/{cid}/messages"
+        for payload in ({"text": "本机续问"}, {"text": "本机续问", "local_followup": True}):
+            self.assertIn(self.client.post(route, json=payload).status_code, (409, 422))
+        self.assertEqual([r["text"] for r in self.client.get(route).json()], ["正常私聊"])
+        legacy = IncomingMessage("feishu", "旧评论", "text", "comment:doc:thread", "ou_test")
+        old_id, _, _ = self.store.receive(legacy)
+        self.assertEqual(self.client.get(f"/conversations/{old_id}/document-link").status_code, 404)
+        self.assertEqual(self.client.get(f"/conversations/{old_id}/messages").status_code, 404)
+        self.assertEqual(self.client.get("/conversations/page?source=document_comment").status_code, 422)
+        page = self.client.get("/conversations/page").json()
+        self.assertEqual(page["counts"], {"all": 1, "direct": 1})
+        self.assertEqual([r["id"] for r in self.client.get("/conversations").json()], [cid])
         with self.store.connect() as db:
-            for cid, platform, chat_id, title, direct in (
-                ("doc1", "feishu", "comment:document:first", "物理讲义", 0),
-                ("doc2", "feishu", "comment:document:second", "备忘", 0),
-                ("group", "feishu", "oc_group", "飞书评论 · 项目群", 0),
-                ("direct", "feishu", "ou_user", "单聊", 1),
-            ):
-                db.execute("INSERT INTO conversations VALUES (?,?,?,?,?,?,?,?)",
-                           (cid, platform, "", chat_id, title, direct, "", 8))
-
-        def page(**params):
-            response = self.client.get("/conversations/page", params=params)
-            self.assertEqual(response.status_code, 200)
-            return response.json()
-
-        self.assertIn("document_comment_history", self.client.get("/capabilities").json()["features"])
-        self.assertEqual(page(source="group")["counts"], {"all":4, "direct":1, "group":3})
-        first = page(source="document_comment", limit=1)
-        self.assertTrue(first["has_more"])
-        self.assertEqual([row["id"] for row in first["items"]], ["doc2"])
-        self.assertEqual([row["id"] for row in page(source="document_comment",
-                                                   before_time=8, before_id="doc2")["items"]], ["doc1"])
-        filtered = page(source="document_comment", q="物理")
-        self.assertEqual([row["id"] for row in filtered["items"]], ["doc1"])
-        self.assertEqual(filtered["counts"], {"all":4, "direct":1, "document_comment":2, "group":1})
-        for source in ("group", "direct"):
-            partition = page(source=source, separate_document_comments=True)
-            self.assertEqual([row["id"] for row in partition["items"]], [source])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM chat_messages").fetchone()[0], 2)
+        self.agent.execute.assert_not_called()
 
     def test_readable_im_titles_cover_existing_rows_and_late_names(self):
         group = IncomingMessage("feishu", "确认发布安排\n周五发版", "text", "oc_group", "ou_alice")
@@ -111,27 +105,6 @@ class DesktopTests(unittest.TestCase):
             db.execute("UPDATE chat_messages SET sender_name='小林' WHERE conversation_id=?", (did,))
         self.assertEqual(search("小林"), {did:"小林"})
 
-    def test_document_link_is_bound_to_an_authenticated_saved_comment(self):
-        notice = IncomingMessage("feishu", "标注问题", "text", "comment:DocToken:thread", "ou_owner")
-        cid, _, _ = self.store.receive(notice, title_override="飞书评论")
-        chat, _, _ = self.store.receive(self.message())
-        route = f"/conversations/{cid}/document-link"
-        self.assertEqual(self.client.get(route, headers={"X-Desktop-Token": "wrong"}).status_code, 401)
-        self.assertEqual(self.client.get(f"/conversations/{chat}/document-link").status_code, 404)
-
-        def metadata(url):
-            return 0, json.dumps({"ok": True, "data": {"metas": [{"doc_token": "DocToken", "url": url}]}}), ""
-
-        with patch("im_bridge.feishu_comments.bounded_cli_read") as command:
-            command.return_value = metadata("https://tenant.feishu.cn/docx/DocToken?tracking=1")
-            self.assertEqual(self.client.get(route).json(), {"url": "https://tenant.feishu.cn/docx/DocToken"})
-            argv = command.call_args.args[0]
-            self.assertEqual(argv[-2:], ["--as", "bot"])
-            self.assertEqual(json.loads(argv[argv.index("--data") + 1])["request_docs"],
-                             [{"doc_token": "DocToken", "doc_type": "docx"}])
-            for wrong in ("https://example.org/docx/DocToken", "https://tenant.feishu.cn/docx/Unrelated"):
-                command.return_value = metadata(wrong)
-                self.assertEqual(self.client.get(route).status_code, 502)
 
     def test_history_sync_keeps_edits_paginates_and_recovers_from_missing_cursor(self):
         cid,key,_ = self.store.receive(self.message())

@@ -427,25 +427,17 @@ struct ChatView: View {
         nonmutating set { model.followLatestByConversation[draftKey] = newValue }
     }
     var sendingHere: Bool { model.isSending(draftKey) }
-    private var supportsLocalFollowup: Bool { model.supportsFeishuLocalFollowup(conversation) }
-    private var processingLocalFollowup: Bool {
-        supportsLocalFollowup && model.loadedConversation == draftKey &&
-            model.messages.contains { $0.role == "user" && $0.sender_id == "local-owner" && $0.execution?.active == true }
-    }
     private var canSubmit: Bool {
-        !hasPendingInput && !model.creating && !sendingHere && !processingLocalFollowup &&
+        !hasPendingInput && !model.creating && !sendingHere && conversation?.platform != "feishu" &&
             model.importingImages[draftKey] == nil &&
             (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasImages) &&
-            (conversation?.session_id != "" || model.acceptsImages(in: draftKey) || supportsLocalFollowup)
+            (conversation?.session_id != "" || model.acceptsImages(in: draftKey))
     }
     private func agentLabel(_ agent: DesktopAgentEntry) -> String {
         let name = agent.name.isEmpty ? "@\(agent.alias)" : agent.name
         return agent.kind == "loop" ? profile.name(or: name) : name
     }
     var empty: Bool { conversation == nil || model.messages.isEmpty && !model.loadingMessages && !sendingHere }
-    private var commentDocument: FeishuCommentDocument? {
-        conversation.flatMap { FeishuCommentDocument(conversation: $0) }
-    }
     private var supportsAgentMention: Bool {
         model.desktopAgentRoutingAvailable && (conversation == nil || conversation?.platform == "desktop") &&
             !sendingHere && !model.creating && identityActive
@@ -507,7 +499,6 @@ struct ChatView: View {
                                         }
                                         ForEach(ChatTurnDisplay.group(model.messages)) { turn in
                                             ChatTurnView(turn: turn, conversationID: conversation?.id,
-                                                         commentDocument: commentDocument,
                                                          platformSource: conversation?.source ?? "本机")
                                                 .id(turn.id).background {
                                                     if !followLatest {
@@ -599,8 +590,12 @@ struct ChatView: View {
                     .zIndex(30)
                 }
             }
-            composer.padding(.bottom, empty ? 0 : 18)
-            if empty {
+            if conversation?.platform == "feishu" {
+                Text("请在飞书中回复").font(.callout).foregroundStyle(.secondary).padding(.bottom, 18)
+            } else {
+                composer.padding(.bottom, empty ? 0 : 18)
+            }
+            if empty && conversation?.platform != "feishu" {
                 VStack(spacing: 0) {
                     HStack(spacing: 12) {
                         Button("梳理今天的进展") { setDraftText("帮我梳理今天的项目进展") }
@@ -909,7 +904,6 @@ struct MessageRow: View {
     let message: ChatMessage
     var conversationID: String? = nil
     var showsHeader = true
-    var commentDocument: FeishuCommentDocument? = nil
     var platformSource: String = "本机"
     var assistant: Bool { message.role == "assistant" }
     private var usesProfile: Bool { message.usesAssistantProfile(builtinSenderID: model.builtinSenderID) }
@@ -977,9 +971,6 @@ struct MessageRow: View {
                     HStack(spacing: 8) {
                         Spacer(minLength: 16)
                         if message.status == "failed" { Text("处理失败").font(.caption).foregroundStyle(.orange) }
-                        if let conversationID, let commentDocument {
-                            CommentDocumentLink(conversationID: conversationID, document: commentDocument)
-                        }
                         Text(Date(timeIntervalSince1970: message.created_at), style: .time).font(.caption2).foregroundStyle(.tertiary)
                         senderSourceBadge
                         authorButton
@@ -1024,36 +1015,6 @@ struct MessageRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: assistant ? .leading : .trailing)
-    }
-}
-
-private struct CommentDocumentLink: View {
-    private struct Destination: Decodable { let url: URL }
-
-    @EnvironmentObject var model: DesktopModel
-    @Environment(\.openURL) private var openURL
-    @State private var opening = false
-    let conversationID: String
-    let document: FeishuCommentDocument
-
-    var body: some View {
-        Button {
-            opening = true
-            Task {
-                defer { opening = false }
-                let path = DesktopModel.conversationPath(conversationID) + "/document-link"
-                let response: Destination? = try? await model.request(path, timeout: 5)
-                openURL(document.commentURL(from: response?.url))
-            }
-        } label: {
-            Label("定位原评论", systemImage: "arrow.up.right")
-                .font(.caption)
-                .foregroundStyle(Color.accentColor)
-        }
-        .buttonStyle(.plain)
-        .disabled(opening)
-        .accessibilityAddTraits(.isLink)
-        .help("在飞书中打开这段会话对应的评论")
     }
 }
 

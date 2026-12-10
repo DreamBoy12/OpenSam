@@ -587,17 +587,7 @@ class IntakeTests(unittest.TestCase):
             self.assertEqual(self.group("明天读 RAG 论文加入待办，同时解释 RAG 的召回率","mixed").text,"答复")
             self.assertEqual(qa.call_count,3)
 
-    def test_codex_unavailable_spoof_and_comment_authorization(self):
-        from fastapi import HTTPException
-        from im_bridge.codex_client import CodexClient
-        from im_bridge.feishu_comment_context import CommentContext
-        ctx=CommentContext(title="课程",quote="强化学习的奖励函数")
-        with patch.object(CodexClient,"comment_answer",return_value=AgentResult(True,text="评论答复")) as comment:
-            self.cfg.feishu.comments.all_mentions=True
-            self.assertEqual(self.routes.reply_to_comment("这段如何理解？",["codex"],context=ctx),("codex","评论答复"))
-            with self.assertRaises(HTTPException):
-                self.routes.reply_to_comment("这段如何理解？",["writer"],context=ctx)
-            comment.assert_called_once()
+    def test_codex_unavailable_spoof(self):
         settings=self.client.get("/desktop-agents").json()
         settings.pop("issues")
         settings["agents"]=[a for a in settings["agents"] if a["kind"]!="codex"]

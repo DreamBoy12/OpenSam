@@ -3,10 +3,7 @@ import AppKit
 
 private struct ListenerRule: Codable {
     var enabled: Bool
-    var listed_only: Bool?
     var reaction: Bool?
-    var excluded_documents: [String]
-    var excluded_authors: [String]
     let revision: Int
 }
 
@@ -15,13 +12,7 @@ private struct MessageListener: Decodable {
         let configured: Bool
         let owner_only: Bool?
         let reaction: Bool?
-        let documents: [String]?
-        let authors: [String]?
-        let transport: String?
-        let all_mentions: Bool?
     }
-    struct Reconciliation: Decodable { let documents: Int; let checked: Double; let succeeded: Bool }
-    let reconciliation: Reconciliation?
     let source: String
     let rule: ListenerRule
     let scope: Scope?
@@ -35,11 +26,10 @@ private struct MessageListener: Decodable {
 }
 
 private enum Source: String, CaseIterable {
-    case direct, comments, feishu, local
+    case direct, feishu, local
     var title: String {
         switch self {
         case .direct: return "飞书私聊"
-        case .comments: return "飞书文档评论"
         case .feishu: return "飞书正文变更"
         case .local: return "本地 Markdown"
         }
@@ -47,12 +37,11 @@ private enum Source: String, CaseIterable {
     var symbol: String {
         switch self {
         case .direct: return "bubble.left"
-        case .comments: return "text.bubble"
         case .feishu: return "doc.text"
         case .local: return "folder"
         }
     }
-    var message: Bool { self == .direct || self == .comments }
+    var message: Bool { self == .direct }
 }
 
 struct ExternalServicesView: View {
@@ -86,7 +75,7 @@ struct ExternalServicesView: View {
                     }.font(.callout)
                 }
                 if let actionError { Text(actionError).foregroundStyle(.orange) }
-                group("消息与回复", [.direct, .comments], error: messageError)
+                group("消息与回复", [.direct], error: messageError)
                 group("文档变更", [.feishu, .local], error: watchError)
             }.padding(30).frame(maxWidth: 850).frame(maxWidth: .infinity)
         }
@@ -156,35 +145,13 @@ struct ExternalServicesView: View {
                         LabeledContent("最近确认", value: date(item?.checked))
                         LabeledContent("最近收到", value: date(item?.event))
                         LabeledContent("最近处理", value: item?.result.map { $0 + " · " + date(item?.result_at) } ?? "暂无回执")
-                        if source == .comments, let scan = item?.reconciliation {
-                            LabeledContent("轮流补查", value: "\(scan.documents) 篇已知文档")
-                            LabeledContent(scan.succeeded ? "最近一次补查" : "最近一次补查失败", value: date(scan.checked))
+                        if let item, item.scope?.configured == true {
+                            Toggle("在原消息上回复「收到」", isOn: Binding(
+                                get: { item.rule.reaction ?? item.scope?.reaction ?? false },
+                                set: { value in var rule = item.rule; rule.reaction = value; Task { await update(item, rule) } }
+                            )).disabled(busy || !model.connected)
                         }
-                        if source == .direct {
-                            if let item, item.scope?.configured == true {
-                                Toggle("在原消息上回复「收到」", isOn: Binding(
-                                    get: { item.rule.reaction ?? item.scope?.reaction ?? false },
-                                    set: { value in var rule = item.rule; rule.reaction = value; Task { await update(item, rule) } }
-                                )).disabled(busy || !model.connected)
-                            }
-                            Button("聊天权限") { navigation.select(.permissions) }
-                        } else if let item, let limits = item.scope {
-                            if limits.all_mentions == true {
-                                Picker("评论范围", selection: Binding(get: { item.rule.listed_only ?? false }, set: { value in
-                                    var rule = item.rule; rule.listed_only = value; Task { await update(item, rule) }
-                                })) {
-                                    Text("所有可评论的云文档").tag(false)
-                                    Text("仅登记的文档与作者").tag(true)
-                                }.disabled(busy || !model.connected)
-                            }
-                            if limits.all_mentions == true && item.rule.listed_only != true {
-                                Text("任何人在飞书评论中点选 @cyberSam 即可提问。全文评论的答复会另发在同一文档，并提及提问者。")
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                choices("已授权文档", limits.documents ?? [], item, documents: true)
-                                choices("已授权作者", limits.authors ?? [], item, documents: false)
-                            }
-                        }
+                        Button("聊天权限") { navigation.select(.permissions) }
                         Button("回复 Agent 设置") { navigation.select(.agents) }
                     } else {
                         if let doc = watch?.document {
@@ -207,34 +174,10 @@ struct ExternalServicesView: View {
         }
     }
 
-    private func choices(_ title: String, _ ids: [String], _ item: MessageListener, documents: Bool) -> some View {
-        VStack(alignment: .leading) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            ForEach(ids, id: \.self) { id in
-                Toggle(id, isOn: Binding(get: {
-                    !(documents ? item.rule.excluded_documents : item.rule.excluded_authors).contains(id)
-                }, set: { enabled in
-                    var rule = item.rule
-                    var excluded = documents ? rule.excluded_documents : rule.excluded_authors
-                    excluded.removeAll { $0 == id }
-                    if !enabled { excluded.append(id) }
-                    if documents { rule.excluded_documents = excluded } else { rule.excluded_authors = excluded }
-                    Task { await update(item, rule) }
-                })).toggleStyle(.checkbox).disabled(busy || !model.connected)
-            }
-        }
-    }
-
     private func scope(_ source: Source, _ item: MessageListener?) -> String {
         guard model.connected else { return "等待连接" }
         switch source {
         case .direct: return item?.scope.map { $0.owner_only == true ? "仅本人私聊" : "按聊天权限接收" } ?? "等待接收器确认范围"
-        case .comments:
-            guard let item, let limits = item.scope else { return "等待接收器确认范围" }
-            if limits.all_mentions == true && item.rule.listed_only != true { return "所有可评论的云文档 · 任何人 @ 提及" }
-            let docs = (limits.documents ?? []).filter { !item.rule.excluded_documents.contains($0) }
-            let people = (limits.authors ?? []).filter { !item.rule.excluded_authors.contains($0) }
-            return "\(docs.count) 篇文档 · \(people.count) 位作者"
         case .feishu: return watch?.document?.title ?? "尚无已确认文档"
         case .local: return watch?.document.map { URL(fileURLWithPath: $0.local_path).lastPathComponent } ?? "尚无已确认文件"
         }
@@ -261,12 +204,6 @@ struct ExternalServicesView: View {
             if item.scope != nil && item.applied != item.rule.revision { return ("等待接收器确认", attention) }
             if !item.rule.enabled && item.scope != nil { return ("已暂停接收", .secondary) }
             if item.direct_allowed == false { return ("聊天权限已限制", attention) }
-            if source == .comments, let limits = item.scope, limits.configured,
-               limits.all_mentions != true || item.rule.listed_only == true {
-                let docs = Set(limits.documents ?? []).subtracting(item.rule.excluded_documents)
-                let authors = Set(limits.authors ?? []).subtracting(item.rule.excluded_authors)
-                if docs.isEmpty || authors.isEmpty { return ("等待选择范围", attention) }
-            }
             switch item.state {
             case "online": return ("接收中", healthy)
             case "polling": return ("轮询中", healthy)

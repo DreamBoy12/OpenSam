@@ -228,6 +228,8 @@ class MessageRouter:
 
     def process(self, msg: IncomingMessage, target_session_id: str = "",
                 on_accepted: Callable[[], None] | None = None) -> OutgoingMessage:
+        if msg.platform == "feishu-comment" or (msg.platform == "feishu" and msg.chat_id.startswith("comment:")):
+            return OutgoingMessage()
         # Legacy backends keep their execution serialization. Deep Agents owns
         # only a conversation lock; the background engineer owns the global slot.
         legacy = self.config.agent.type.lower() != "deepagents"

@@ -420,7 +420,3 @@ App 传递 --ready-file，控制端在首选端口冲突时自动分配空闲回
 `GET /bridge` 新增 `channels`：每项包含 `platform/state/detail/changed_at`。状态为 online、connecting、failed、disabled、stopped、unverified、unknown。online 仅代表有握手证据的接收连接，不代表权限放行、模型成功或回复送达。数据来源必须匹配活跃接收 PID/启动时间且心跳不超过 20 秒。
 
 `POST /bridge/restart` 需原桌面令牌；仅允许重启 App 拥有且尚在运行的接收子进程，否则 409。外部进程不能通过此入口接管。请求串行化执行 stop/start，启动失败按原规则报错。该操作影响所有启用通道，调用者应明确提示在途消息中断。
-
-## cyberSAM v1.27.2 飞书本机续聊
-
-当 `GET /capabilities` 包含 `feishu_local_followups` 时，向 `POST /conversations/{id}/messages` 传入 `local_followup: true`、非空 `text` 和 `client_message_id`。服务验证已有飞书会话，保存本机问句和执行记录后返回 HTTP 202 与 `{"saved": true}`。状态和答复通过 `GET /conversations/{id}/messages` 或历史增量接口读取。相同编号和内容重投返回原回执。编号冲突或同会话已有本机续问在处理时返回 HTTP 409。其他调用沿用原契约。

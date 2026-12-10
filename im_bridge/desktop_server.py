@@ -18,6 +18,7 @@ from contextlib import asynccontextmanager
 from email.parser import BytesParser
 from email.policy import default as email_policy
 from pathlib import Path
+from typing import Literal
 
 
 def publish_startup_failure(ready_file, detail):
@@ -67,7 +68,7 @@ class ChatRequest(BaseModel):
     text: str = Field(default="", max_length=50000)
     parts: list[dict] = Field(default_factory=list, max_length=64)
     client_message_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
-    local_followup: bool = Field(default=False, strict=True)
+    local_followup: Literal[False] = False  # Old clients may explicitly send false.
 
 
 class BridgeProcess:
@@ -105,10 +106,10 @@ class BridgeProcess:
         except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
             raise HTTPException(422, "无法读取 IM 接收配置，请检查配置文件路径和 YAML 格式。") from None
         args = [sys.executable, "-m", "im_bridge", "--config", str(config_path), "--no-api"]
-        feishu_enabled = config.feishu.enabled or config.feishu.comments.enabled
+        feishu_enabled = config.feishu.enabled
         if independent is not None:
             if not feishu_enabled:
-                raise HTTPException(409, "独立接收配置未启用飞书消息或文档评论，请检查接收配置。")
+                raise HTTPException(409, "独立接收配置未启用飞书消息，请检查接收配置。")
             try:
                 require_safe_sqlite()
             except RuntimeError as error:
@@ -131,8 +132,6 @@ class BridgeProcess:
                     self.bus_command += ["--profile", config.feishu.profile]
             if config.feishu.enabled:
                 self.required_channels["feishu"] = {"online"} if config.feishu.mode == "cli" else {"unverified", "online"}
-            if config.feishu.comments.enabled:
-                self.required_channels["feishu_comments"] = {"online", "polling"}
             if independent is None and config.dingtalk.enabled:
                 self.required_channels["dingtalk"] = {"online"} if config.dingtalk.mode == "stream" else {"unverified", "online"}
         return args
@@ -171,7 +170,7 @@ class BridgeProcess:
                     return "接收进程已启动，部分平台仍待确认连接。"
                 return
             cancel.wait(0.25)
-        labels = {"feishu": "飞书消息", "feishu_comments": "飞书评论", "dingtalk": "钉钉"}
+        labels = {"feishu": "飞书消息", "dingtalk": "钉钉"}
         raise StartupError("未收到" + "、".join(labels[key] for key in missing) + "的就绪确认，请检查平台授权和连接。")
 
     def start(self):
@@ -261,14 +260,13 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
     attachments = None
     attachment_lock = threading.Lock()
     document_watch = None
-    local_followups = None
     if desktop_agent_routing and config.document_watch_root:
         from .document_watch import DocumentWatchBridge
         document_watch = DocumentWatchBridge(config)
         if services:
             services.add("documents", "文档监听", document_watch.start_checked, document_watch.alive)
     if services and (manager.independent_feishu_config is not None or config.feishu.enabled
-                     or config.feishu.comments.enabled or config.dingtalk.enabled):
+                     or config.dingtalk.enabled):
         services.add("im", "IM 接收", manager.start_checked, manager.alive)
 
     def get_attachments():
@@ -316,8 +314,6 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
             # Send Bridge its signal immediately while our own workers drain.
             bridge_stop = asyncio.create_task(run_in_threadpool(manager.stop, report=False))
             try:
-                if local_followups is not None:
-                    local_followups.dispatcher.close_admission()
                 if document_watch is not None:
                     await run_in_threadpool(document_watch.stop)
                 admission = getattr(app.state, "agent_admission", None)
@@ -330,8 +326,7 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
                 if runtime is not None:
                     await run_in_threadpool(runtime.stop, timeout=6)
                 clean = dispatcher is None or await run_in_threadpool(dispatcher.stop, timeout=60)
-                followups_drained = local_followups is None or await run_in_threadpool(local_followups.dispatcher.stop, timeout=6)
-                if clean and followups_drained and router is not None and router.registry is not None:
+                if clean and router is not None and router.registry is not None:
                     router.registry.close()
             finally:
                 try:
@@ -355,9 +350,6 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
         desktop_agents = DesktopAgents(store, config, get_router)
         from .entry_permissions import mount_entry_permissions
         mount_entry_permissions(app, desktop_agents, config_path)
-        if config.session.enabled:
-            from .desktop_followups import DesktopFollowups
-            local_followups = DesktopFollowups(store, get_router, desktop_agents)
 
         @app.get("/desktop-agents")
         def get_desktop_agents():
@@ -468,11 +460,9 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
         features = ["image_attachments", "file_attachments", "attachment_archives", "ordered_message_parts", "paged_history", *features] if enabled else []
         if loop_enabled:
             features.extend(["deepseek_agent_loop", "image_attachments", "ordered_message_parts"])
-        features.append("document_comment_history")
+        features.append("paged_conversations")
         if desktop_agents is not None:
             features.extend(("desktop_agent_routing", "entry_agent_permissions"))
-        if local_followups is not None:
-            features.append("feishu_local_followups")
         if document_watch is not None:
             features.append("document_watch")
         return {"history_contract": "paged-v1", "api_contract": "sam-agent-v1", "features": features,
@@ -646,24 +636,10 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
     @app.get("/conversations/page")
     def conversation_page(limit: int = Query(50, ge=1, le=100), before_time: float | None = Query(None, ge=0, allow_inf_nan=False),
                           before_id: str = Query("", max_length=512), q: str = Query("",max_length=200),
-                          source: str = Query("all", pattern="^(all|desktop|direct|group|document_comment)$"),
-                          separate_document_comments: bool = False):
+                          source: str = Query("all", pattern="^(all|desktop|direct|group)$")):
         if (before_time is None) != (before_id == ""):
             raise HTTPException(422, "分页游标不完整")
-        return store.conversation_page(before_time, before_id, q, source, limit,
-                                       separate_document_comments=separate_document_comments)
-
-    @app.get("/conversations/{cid}/document-link")
-    def conversation_document_link(cid: str):
-        from .feishu_comments import CommentCLI, ReadFailed, comment_document_token
-
-        document = comment_document_token(store.conversation(cid))
-        if document is None:
-            raise HTTPException(404, "这条会话没有关联的云文档")
-        try:
-            return {"url": CommentCLI(config.feishu).document_link(*document)}
-        except ReadFailed as error:
-            raise HTTPException(502, str(error)) from None
+        return store.conversation_page(before_time, before_id, q, source, limit)
 
     @app.post("/conversations")
     def new_conversation():
@@ -729,13 +705,8 @@ def create_app(config, config_path, workspace, token, agent=None, ready_file=Non
             body = ChatRequest.model_validate_json(raw)
         except (ValidationError, ValueError):
             raise HTTPException(422, "消息请求格式无效") from None
-        if body.local_followup:
-            if local_followups is None or conversation["platform"] != "feishu":
-                raise HTTPException(409, "此会话未启用飞书本机续聊。")
-            if body.parts or not body.text.strip() or not body.client_message_id:
-                raise HTTPException(422, "本机续聊需要非空文字和消息编号。")
-            await run_in_threadpool(local_followups.accept, conversation, body.text, body.client_message_id)
-            return JSONResponse(status_code=202, content={"saved": True})
+        if conversation["platform"] == "feishu":
+            raise HTTPException(409, "请在对应的飞书私聊或群聊中回复。")
         if not config.session.enabled or not conversation["session_id"]:
             raise HTTPException(409, "此记录没有可续接的会话，请新建对话。")
         if desktop_agents is not None and (conversation["platform"] == "desktop" or loop_enabled):

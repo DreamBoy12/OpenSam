@@ -223,19 +223,6 @@ class CodexClient(AgentClient):
         mode = self._execution_mode(authorization_text, session_ctx, sender_name)
         return self._execute_cli(prompt, file_paths, session_ctx, mode, observer=observer, strict=True)
 
-    def execute_local_followup(self, prompt: str, *, authorization_text: str,
-                               session_ctx: SessionContext) -> AgentResult:
-        """Answer from local conversation history in a fresh read-only Codex turn."""
-        denial = self.preflight_engineering(prompt, authorization_text=authorization_text,
-                                            session_ctx=session_ctx, file_paths=[])
-        if denial:
-            return AgentResult(False, error=denial)
-        if session_ctx.native_session_id:
-            return AgentResult(False, error="本机续聊需要新建 Codex 回合。")
-        mode = self._execution_mode(authorization_text, session_ctx, "")
-        result = self._execute_cli(prompt, [], session_ctx, mode, strict=True, local_followup=True)
-        result.awaiting_confirmation = mode == "ANALYSIS_ONLY"
-        return result
 
     def preflight_engineering(self, prompt, *, authorization_text, session_ctx, file_paths):
         """Validate before durable launch intent; execution repeats the checks."""
@@ -293,7 +280,7 @@ class CodexClient(AgentClient):
 
     def _execute_cli(self, prompt: str, file_paths: list[str],
                      session_ctx: SessionContext | None = None,
-                     mode: str = "NORMAL", *, observer=None, strict=False, local_followup=False) -> AgentResult:
+                     mode: str = "NORMAL", *, observer=None, strict=False) -> AgentResult:
         full_prompt = self._build_prompt(prompt, file_paths, mode, session_ctx.reply_as if session_ctx else "")
         if strict:
             full_prompt += ("\n\n[P4 工程执行边界]\n本轮仅允许只读检查和分析。"
@@ -350,8 +337,6 @@ class CodexClient(AgentClient):
 
         logger.info("Invoking Codex CLI: %s exec %s", self.config.cli_command,
                      "resume" if native_sid else "")
-        if local_followup:
-            return self._run_local_followup(cmd, working_dir, env)
         try:
             emit("codex", "status", "Codex 已开始处理", "正在接收公开进度与执行步骤。")
             kwargs = dict(cwd=working_dir, timeout=self.config.cli_timeout, env=env)
@@ -402,46 +387,6 @@ class CodexClient(AgentClient):
                 error=f"Codex timed out after {self.config.cli_timeout}s",
             )
 
-    def _run_local_followup(self, cmd, working_dir, env) -> AgentResult:
-        timeout = self.config.cli_timeout
-        deadline = time.monotonic() + timeout
-        first_wait = FIRST_FOLLOWUP_OUTPUT_TIMEOUT
-        if timeout < 2 * first_wait:
-            first_wait = None
-
-        def fail(message):
-            emit("codex", "status", message, "", "failed")
-            return AgentResult(False, error=message)
-
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return fail("等待模型答复超时。")
-            progress = CodexReplyProgress(first_output_timeout=first_wait)
-            emit("codex", "status", "正在启动 Codex", "", "running")
-            try:
-                result = run_codex(cmd, cwd=working_dir, env=env, timeout=remaining, reply_progress=progress)
-            except OSError:
-                return fail("本机 Codex 无法运行，请检查连接。")
-            except subprocess.TimeoutExpired:
-                if first_wait is None or progress.received_output or not progress.cleanup_confirmed:
-                    return fail(progress.timeout_message)
-                first_wait = None
-                logger.info("Retrying local Codex follow-up after no output (turn_started=%s)", progress.turn_started)
-                emit("codex-retry", "status", "首次等待超时，自动重试", progress.timeout_message)
-                continue
-            break
-
-        terminal = result.protocol_terminal
-        if terminal == "failed":
-            return fail("Codex 未能生成答复。")
-        if terminal != "completed":
-            return fail("Codex 已退出，答复未完成。")
-        thread, text = self._parse_jsonl(result.stdout)
-        if not text.strip():
-            return fail("Codex 已结束，本次回复为空。")
-        emit("codex", "status", "Codex 已返回答复")
-        return AgentResult(True, text=text, native_session_id=thread)
 
     @staticmethod
     def _query_permissions_args(*, local_only=False) -> list[str]:

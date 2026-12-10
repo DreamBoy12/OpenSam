@@ -39,7 +39,7 @@ struct EntryAgentPermissionsView: View {
                     }
                     Button("管理 Agent 连接") { navigation.select(.agents) }
                         .buttonStyle(.link)
-                    Text("消息须先通过聊天权限检查。可用 @别名[型号] 指定本轮回复者和型号。飞书日志的答复只保存在本机。")
+                    Text("消息须先通过聊天权限检查。可用 @别名[型号] 指定本轮回复者和型号。")
                         .font(.callout).foregroundStyle(.secondary)
                 } else if loading {
                     ProgressView("正在读取各入口的设置…")
@@ -191,7 +191,7 @@ struct EntryPermissionEditor: View {
                         VStack(alignment: .leading, spacing: 9) {
                             Text(agent.name + " 的型号").font(.headline)
                             if !agent.enabled || !agent.supported {
-                                Text(!agent.supported ? "飞书日志仅支持 Codex 本机只读续问。" : agent.kind == "loop" ? "请先启用内置 SAM。" : "请在设置 → Agent 中配置并启用此连接。")
+                                Text(!agent.supported ? "此入口暂不可用。" : agent.kind == "loop" ? "请先启用内置 SAM。" : "请在设置 → Agent 中配置并启用此连接。")
                             } else if !draft.allowed.contains(id) {
                                 Text("勾选左侧的 Agent 后可选择型号。")
                             } else {

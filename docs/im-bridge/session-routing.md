@@ -8,7 +8,7 @@
 
 OpenSam 0.2.0 在 Codex CLI 配置下默认开启 `agent.loop_enabled` 和 `agent.topic_routing`。将后者设为 `false` 可继续使用 DeepSeek 接待并关闭自动分主题。直接 HTTP 后端使用 `agent.loop_enabled: false`。桌面在「设置 → DeepSeek API」保存独立密钥，命令行也可使用 `DEEPSEEK_API_KEY`。
 
-桌面聊天与私聊各自保留时间线。显式项目任务内的主题按任务和代次隔离。文档评论按机器人、文档类型和文档分组，原来的消息键和附件归属继续有效。文档可用的执行者由评论授权名单决定。私聊不会自动向文档提供上下文。
+桌面聊天与私聊各自保留时间线。显式项目任务内的主题按任务和代次隔离。
 
 | 操作 | 行为 |
 | --- | --- |

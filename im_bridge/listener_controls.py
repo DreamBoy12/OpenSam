@@ -24,11 +24,8 @@ def read_rule(db, source):
 
 
 def receiver_scope(config):
-    comments = config.feishu.comments
-    return dict(direct=dict(configured=config.feishu.enabled, owner_only=config.feishu.private_only,
-                            reaction=config.feishu.acknowledge_reaction),
-                comments=dict(configured=comments.enabled, documents=comments.documents,
-                              authors=comments.authors, transport=comments.transport, all_mentions=comments.all_mentions))
+    return {"direct": {"configured": config.feishu.enabled, "owner_only": config.feishu.private_only,
+                       "reaction": config.feishu.acknowledge_reaction}}
 
 
 def mount_listeners(app, store, manager):
@@ -42,8 +39,7 @@ def mount_listeners(app, store, manager):
         return (data if matched else {}), bool(pids)
 
     def describe(source, data, running, rule):
-        platform = "feishu" if source == "direct" else "feishu_comments"
-        row = next((c for c in data.get("channels", []) if c["platform"] == platform), {})
+        row = next((c for c in data.get("channels", []) if c["platform"] == "feishu"), {})
         scope = data.get("listener_scope", {}).get(source)
         return dict(source=source, rule=rule.model_dump(), scope=scope,
                     state=row.get("state", "unknown" if running else "stopped"),
@@ -55,19 +51,17 @@ def mount_listeners(app, store, manager):
     def get_listeners():
         data, running = snapshot()
         with store.connect() as db:
-            return [describe(key, data, running, read_rule(db, key)) for key in ("direct", "comments")]
+            return [describe("direct", data, running, read_rule(db, "direct"))]
 
     @app.put("/external-listeners/{source}")
     def save_listener(source: str, proposed: ListenerRule):
-        if source not in ("direct", "comments"):
+        if source != "direct":
             raise HTTPException(404)
         data, running = snapshot()
         scope = data.get("listener_scope", {}).get(source)
         if not scope or not scope["configured"]:
             raise HTTPException(409, "请连接已配置此来源的新版接收器。")
-        if (set(proposed.excluded_documents) - set(scope.get("documents", []))
-                or set(proposed.excluded_authors) - set(scope.get("authors", []))
-                or (source == "comments" and proposed.reaction is not None)):
+        if proposed.excluded_documents or proposed.excluded_authors:
             raise HTTPException(422, "设置超出接收器已登记的范围。")
         with store.connect() as db:
             db.execute("BEGIN IMMEDIATE")

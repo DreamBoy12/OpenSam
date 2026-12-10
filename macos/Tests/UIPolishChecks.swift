@@ -369,7 +369,7 @@ struct UIPolishChecks {
         config.protocolClasses = [PolishMockProtocol.self]
         let now = Date().timeIntervalSince1970
         let c1 = Conversation(id: "c1", platform: "feishu", chat_id: "oc_12345", title: "界面验收 · 飞书续聊", is_direct: 0, session_id: "sess_88a1c3f2", updated_at: now - 120)
-        let c2 = Conversation(id: "c2", platform: "feishu", chat_id: "comment:doc1:cm1", title: "飞书评论 · 界面验收草稿", is_direct: 0, session_id: "sess_feishu_1", updated_at: now - 300)
+        let c2 = Conversation(id: "c2", platform: "feishu", chat_id: "oc_example", title: "项目群", is_direct: 0, session_id: "sess_feishu_1", updated_at: now - 300)
         let c3 = Conversation(id: "c3", platform: "desktop", chat_id: "local-1", title: "本机 · SAM 架构梳理", is_direct: 1, session_id: "sess_local_1", updated_at: now - 900)
         let convData = (try? JSONEncoder().encode([c1, c2, c3])) ?? Data("[]".utf8)
         let messages: [ChatMessage] = [
@@ -420,7 +420,7 @@ struct UIPolishChecks {
         PolishMockProtocol.handler = { req in
             switch req.url!.path {
             case "/capabilities":
-                return (200, Data(#"{"features":["image_attachments","desktop_agent_routing","feishu_local_followups","operator_recovery","attachment_archives"]}"#.utf8))
+                return (200, Data(#"{"features":["image_attachments","desktop_agent_routing","operator_recovery","attachment_archives"]}"#.utf8))
             case "/conversations": return (200, convData)
             case "/activity": return (200, Data(#"{"execution":null}"#.utf8))
             case "/activities": return (200, Data(#"{"items":[],"has_more":false}"#.utf8))
@@ -440,7 +440,6 @@ struct UIPolishChecks {
         model.historyLoaded = true
         model.imageAttachmentsAvailable = true
         model.desktopAgentRoutingAvailable = true
-        model.feishuLocalFollowupsAvailable = true
         model.recoveryAvailable = true
         model.archiveAvailable = true
         model.bridge = BridgeStatus(running: true, pid: 100, channels: [
@@ -486,14 +485,12 @@ struct UIPolishChecks {
         let rule: [String: Any] = ["enabled": true, "revision": 1, "excluded_documents": [], "excluded_authors": []]
         let direct: [String: Any] = ["source": "direct", "rule": rule, "applied": 1, "checked": Date().timeIntervalSince1970, "state": "online",
                                     "scope": ["configured": true, "owner_only": true]]
-        let comments: [String: Any] = ["source": "comments", "rule": rule, "applied": 1, "checked": Date().timeIntervalSince1970, "state": "connecting",
-            "scope": ["configured": true, "documents": ["sample-doc"], "authors": ["sample-author"]]]
         let doc: [String: Any] = ["settings": ["enabled": true, "local": true, "feishu": true, "automatic": false,
             "allow_feishu_write": false, "receipt": "off", "revision": 1], "baseline": true,
             "document": ["title": "架构设计笔记", "local_path": "notes/architecture.md", "wiki_node_token": "sample"],
             "monitor": ["local_checked": ISO8601DateFormatter().string(from: Date()), "feishu_checked": ISO8601DateFormatter().string(from: Date()), "worker_heartbeat": ISO8601DateFormatter().string(from: Date()), "local_mode": "fsevents",
                         "feishu_mode": "version-check"], "jobs": [], "notifications_available": false, "worker_running": true]
-        let rows = try JSONSerialization.data(withJSONObject: [direct, comments])
+        let rows = try JSONSerialization.data(withJSONObject: [direct])
         let watch = try JSONSerialization.data(withJSONObject: doc)
         PolishMockProtocol.handler = { req in
             switch req.url?.path {

@@ -121,7 +121,7 @@ def test_only_named_owner_document_and_original_turn_can_read_excerpt(system):
         system.excerpt(c, "another", ask, True)
 
 
-def test_older_comment_threads_project_once_without_rewriting_keys(tmp_path):
+def test_old_comment_messages_are_preserved_outside_chat_lists(tmp_path):
     cfg = Config(
         session=SessionConfig(enabled=True, db_path=str(tmp_path / "session.db"))
     )
@@ -135,8 +135,9 @@ def test_older_comment_threads_project_once_without_rewriting_keys(tmp_path):
     cfg.agent.topic_routing = True
     store = DesktopStore(cfg)
     rows = store.conversation_page()["items"]
-    assert len(rows) == 1
-    assert [r["message_key"] for r in store.messages(rows[0]["id"])] == ids
+    assert rows == []
+    with store.connect() as db:
+        assert [r[0] for r in db.execute("SELECT message_key FROM chat_messages ORDER BY id")] == ids
 
 
 def test_unmentioned_agent_selected_from_allowed_roles(system):
