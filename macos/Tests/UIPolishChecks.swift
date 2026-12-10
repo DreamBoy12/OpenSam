@@ -263,7 +263,7 @@ struct UIPolishChecks {
 
     @MainActor static func testSidebarSambotDoubleClickOpensNewChat() async throws {
         let model = sampleModel()
-        let theme = ThemeStore(); theme.mode = .light; theme.accent = .neutral; theme.backdrop = .still
+        let theme = ThemeStore(); theme.mode = .light; theme.accent = .neutral
         let nav = SettingsNavigation()
         let panels = WorkspacePanels()
         let size = NSSize(width: 1180, height: 800)
@@ -527,37 +527,37 @@ struct UIPolishChecks {
 
         // 1. Chat light (neutral)
         do {
-            let model = sampleModel(); let theme = ThemeStore(); theme.mode = .light; theme.accent = .neutral; theme.backdrop = .still
+            let model = sampleModel(); let theme = ThemeStore(); theme.mode = .light; theme.accent = .neutral
             let nav = SettingsNavigation(); let panels = WorkspacePanels()
             try await renderSnapshot(makeRoot(model: model, theme: theme, nav: nav, panels: panels), size: size, appearance: .aqua, to: dir.appendingPathComponent("chat-light.png"))
         }
         // 2. Chat dark (neutral)
         do {
-            let model = sampleModel(); let theme = ThemeStore(); theme.mode = .dark; theme.accent = .neutral; theme.backdrop = .still
+            let model = sampleModel(); let theme = ThemeStore(); theme.mode = .dark; theme.accent = .neutral
             let nav = SettingsNavigation(); let panels = WorkspacePanels()
             try await renderSnapshot(makeRoot(model: model, theme: theme, nav: nav, panels: panels), size: size, appearance: .darkAqua, to: dir.appendingPathComponent("chat-dark.png"))
         }
         // 3. Chat light (blue accent)
         do {
-            let model = sampleModel(); let theme = ThemeStore(); theme.mode = .light; theme.accent = .blue; theme.backdrop = .still
+            let model = sampleModel(); let theme = ThemeStore(); theme.mode = .light; theme.accent = .blue
             let nav = SettingsNavigation(); let panels = WorkspacePanels()
             try await renderSnapshot(makeRoot(model: model, theme: theme, nav: nav, panels: panels), size: size, appearance: .aqua, to: dir.appendingPathComponent("chat-blue.png"))
         }
         // 4. Settings appearance (dark)
         do {
-            let model = sampleModel(); let theme = ThemeStore(); theme.mode = .dark; theme.accent = .neutral; theme.backdrop = .still
+            let model = sampleModel(); let theme = ThemeStore(); theme.mode = .dark; theme.accent = .neutral
             let nav = SettingsNavigation(); nav.open(); let panels = WorkspacePanels()
             try await renderSnapshot(makeRoot(model: model, theme: theme, nav: nav, panels: panels), size: size, appearance: .darkAqua, to: dir.appendingPathComponent("settings-dark.png"))
         }
         // 5. Settings appearance (light)
         do {
-            let model = sampleModel(); let theme = ThemeStore(); theme.mode = .light; theme.accent = .neutral; theme.backdrop = .still
+            let model = sampleModel(); let theme = ThemeStore(); theme.mode = .light; theme.accent = .neutral
             let nav = SettingsNavigation(); nav.open(); let panels = WorkspacePanels()
             try await renderSnapshot(makeRoot(model: model, theme: theme, nav: nav, panels: panels), size: size, appearance: .aqua, to: dir.appendingPathComponent("settings-light.png"))
         }
         // 6. Modal panel over CyberSAM Feishu permissions (light)
         do {
-            let model = sampleModel(); let theme = ThemeStore(); theme.mode = .light; theme.accent = .blue; theme.backdrop = .still
+            let model = sampleModel(); let theme = ThemeStore(); theme.mode = .light; theme.accent = .blue
             let nav = SettingsNavigation(); nav.open(); nav.select(.permissions)
             let panels = WorkspacePanels()
             panels.present { close in
@@ -568,7 +568,7 @@ struct UIPolishChecks {
         }
         // 7. Chat details panel opened right from chat header (dark)
         do {
-            let model = sampleModel(); let theme = ThemeStore(); theme.mode = .dark; theme.accent = .blue; theme.backdrop = .still
+            let model = sampleModel(); let theme = ThemeStore(); theme.mode = .dark; theme.accent = .blue
             let nav = SettingsNavigation(); let panels = WorkspacePanels()
             panels.present(dismissOnOutsideTap: true) { close in
                 ConversationDetailsView(embedded: false, close: close)
@@ -622,7 +622,7 @@ struct UIPolishChecks {
                 if req.url!.path.hasSuffix("/messages") { return (200, msgData) }
                 return prevHandler(req)
             }
-            let theme = ThemeStore(); theme.mode = mode; theme.accent = .neutral; theme.backdrop = .still
+            let theme = ThemeStore(); theme.mode = mode; theme.accent = .neutral
             let nav = SettingsNavigation(); let panels = WorkspacePanels()
             try await renderSnapshot(makeRoot(model: model, theme: theme, nav: nav, panels: panels),
                                      size: NSSize(width: 1180, height: 920), appearance: appName,
@@ -725,7 +725,7 @@ struct UIPolishChecks {
         model.selection = "c3"
         model.loadedConversation = "c3"
 
-        let theme = ThemeStore(); theme.mode = .light; theme.accent = .neutral; theme.backdrop = .still
+        let theme = ThemeStore(); theme.mode = .light; theme.accent = .neutral
         let nav = SettingsNavigation()
         let panels = WorkspacePanels()
         let size = NSSize(width: 1180, height: 800)
@@ -886,7 +886,7 @@ struct UIPolishChecks {
             )
             model.selection = newChat ? nil : "c3"
             model.loadedConversation = newChat ? nil : "c3"
-            let theme = ThemeStore(); theme.mode = mode; theme.accent = .blue; theme.backdrop = .still
+            let theme = ThemeStore(); theme.mode = mode; theme.accent = .blue
             let nav = SettingsNavigation(); let panels = WorkspacePanels()
             let root = WorkspaceView()
                 .modifier(ThemeRoot())

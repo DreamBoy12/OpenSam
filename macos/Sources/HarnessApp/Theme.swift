@@ -59,12 +59,6 @@ extension EnvironmentValues {
     }
 }
 
-enum BackdropMode: String, CaseIterable, Identifiable {
-    case animated, still, off
-    var id: String { rawValue }
-    var title: String { switch self { case .animated: return "动态"; case .still: return "静态"; case .off: return "关闭" } }
-}
-
 @MainActor final class ThemeStore: ObservableObject {
     private let defaults: UserDefaults
     @Published var mode: AppearanceMode {
@@ -73,14 +67,10 @@ enum BackdropMode: String, CaseIterable, Identifiable {
     @Published var accent: AccentStyle {
         didSet { defaults.set(accent.rawValue, forKey: "appearance.accent") }
     }
-    @Published var backdrop: BackdropMode {
-        didSet { defaults.set(backdrop.rawValue, forKey: "appearance.backdrop") }
-    }
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         mode = AppearanceMode(rawValue: defaults.string(forKey: "appearance.mode") ?? "") ?? ProductProfile.defaultAppearance
         accent = AccentStyle(rawValue: defaults.string(forKey: "appearance.accent") ?? "") ?? .neutral
-        backdrop = BackdropMode(rawValue: defaults.string(forKey: "appearance.backdrop") ?? "") ?? .animated
     }
     func applyAppearance() { NSApplication.shared.appearance = mode.appearance }
 }
@@ -200,19 +190,6 @@ struct AppearanceView: View {
                     }
                 }
                 Text("用于背景、链接、开关与选中状态。服务状态保留原有含义。").font(.caption).foregroundStyle(.secondary)
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                Text("背景").font(.system(size: 13, weight: .semibold))
-                GlassSegments(label: "Ghost Fibers 背景", options: BackdropMode.allCases,
-                              selection: $theme.backdrop, title: { $0.title })
-                Text("背景在聊天、设置和面板后方显示。系统开启“减少动态效果”时，背景保持静态。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Divider()
-            HStack {
-                Text("更改即时生效，并在下次打开时保留。").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("恢复默认") { theme.mode = ProductProfile.defaultAppearance; theme.accent = .neutral; theme.backdrop = .animated }.buttonStyle(.plain).font(.caption)
             }
         }.padding(embedded ? 0 : 30).frame(width: embedded ? nil : 580)
     }

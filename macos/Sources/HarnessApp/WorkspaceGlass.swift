@@ -141,36 +141,3 @@ struct GlassMenuPicker: View {
         .accessibilityValue(title(selection))
     }
 }
-
-struct GlassSegments<Option: Hashable>: View {
-    let label: String
-    let options: [Option]
-    @Binding var selection: Option
-    let title: (Option) -> String
-
-    var body: some View {
-        HStack(spacing: 3) {
-            ForEach(options, id: \.self) { option in
-                Button { selection = option } label: {
-                    Text(title(option)).font(.callout).frame(maxWidth: .infinity)
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .workspaceGlass(in: RoundedRectangle(cornerRadius: 6), highlighted: true, visible: selection == option)
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain)
-            }
-        }
-        .padding(3)
-        .workspaceGlass(in: RoundedRectangle(cornerRadius: 9))
-        .accessibilityRepresentation {
-            Picker(label, selection: $selection) {
-                ForEach(options, id: \.self) { option in Text(title(option)).tag(option) }
-            }.pickerStyle(.segmented)
-        }
-        .onMoveCommand { direction in
-            guard (direction == .left || direction == .right),
-                  let index = options.firstIndex(of: selection) else { return }
-            let next = index + (direction == .left ? -1 : 1)
-            if options.indices.contains(next) { selection = options[next] }
-        }
-    }
-}

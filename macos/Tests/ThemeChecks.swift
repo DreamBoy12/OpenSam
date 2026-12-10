@@ -6,8 +6,9 @@ import SwiftUI
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         defaults.set("unsupported", forKey: "appearance.mode")
+        defaults.set("still", forKey: "appearance.backdrop") // An existing installation may have this retired key.
         let initial = ThemeStore(defaults: defaults)
-        precondition(initial.mode == .system && initial.accent == .neutral && initial.backdrop == .animated)
+        precondition(initial.mode == .system && initial.accent == .neutral)
         initial.mode = .dark; initial.accent = .violet
         let restored = ThemeStore(defaults: defaults)
         precondition(restored.mode == .dark && restored.accent == .violet)
@@ -17,12 +18,6 @@ import SwiftUI
             precondition(black.redComponent == 0 && black.greenComponent == 0 && black.blueComponent == 0,
                          "The dark workspace must be true black, not gray")
         }
-        restored.backdrop = .still
-        precondition(ThemeStore(defaults: defaults).backdrop == .still)
-        restored.backdrop = .off
-        precondition(ThemeStore(defaults: defaults).backdrop == .off)
-        defaults.set("unsupported", forKey: "appearance.backdrop")
-        precondition(ThemeStore(defaults: defaults).backdrop == .animated)
         for accent in AccentStyle.allCases {
             let light = accent.fiberColors(dark: false), dark = accent.fiberColors(dark: true)
             precondition(light.base != dark.base && light.crest != dark.crest)
