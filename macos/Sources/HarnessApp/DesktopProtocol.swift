@@ -1,5 +1,10 @@
 import Foundation
 
+struct ProjectWorkspace: Codable {
+    let path: String
+    let revision: Int
+}
+
 struct EntryModelLimit: Codable, Equatable {
     var allowed: [String]
     var defaultModel: String

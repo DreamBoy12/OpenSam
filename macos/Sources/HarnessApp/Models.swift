@@ -938,3 +938,18 @@ extension DesktopModel {
         return data
     }
 }
+
+extension DesktopModel {
+    func loadProjectWorkspace() async {
+        let generation = connectionGeneration
+        do {
+            let value: ProjectWorkspace = try await request("/project-workspace")
+            guard generation == connectionGeneration, value.revision >= (projectWorkspace?.revision ?? 0) else { return }
+            projectWorkspace = value
+            projectWorkspaceError = nil
+        } catch {
+            if generation == connectionGeneration { projectWorkspaceError = error.localizedDescription }
+        }
+    }
+
+}

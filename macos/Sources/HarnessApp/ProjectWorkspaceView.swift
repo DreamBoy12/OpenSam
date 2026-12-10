@@ -1,24 +1,7 @@
 import AppKit
 import SwiftUI
 
-struct ProjectWorkspace: Codable {
-    let path: String
-    let revision: Int
-}
-
 extension DesktopModel {
-    func loadProjectWorkspace() async {
-        let generation = connectionGeneration
-        do {
-            let value: ProjectWorkspace = try await request("/project-workspace")
-            guard generation == connectionGeneration, value.revision >= (projectWorkspace?.revision ?? 0) else { return }
-            projectWorkspace = value
-            projectWorkspaceError = nil
-        } catch {
-            if generation == connectionGeneration { projectWorkspaceError = error.localizedDescription }
-        }
-    }
-
     func selectProjectWorkspace(clear: Bool = false) async {
         guard connected, !changingProjectWorkspace else { return }
         let generation = connectionGeneration
