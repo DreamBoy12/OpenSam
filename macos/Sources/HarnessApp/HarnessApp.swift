@@ -81,6 +81,7 @@ struct WorkspaceView: View {
     @State private var collapsed = false
     @AppStorage("workspaceSidebarWidth") private var sidebarWidth = 252.0
     @GestureState private var sidebarDrag: CGFloat? = nil
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var dividerHovered = false
     @State private var avatarHovered = false
     @State private var appActive = NSApp?.isActive ?? true
@@ -160,10 +161,10 @@ struct WorkspaceView: View {
         let resizing = sidebarDrag != nil
         return Color.clear
             .overlay {
-                if dividerHovered || resizing {
-                    Rectangle().fill(Color.accentColor.opacity(0.65)).frame(width: 2)
-                } else {
-                    Rectangle().fill(Palette.line).frame(width: 1)
+                if dividerHovered || resizing || contrast == .increased {
+                    Capsule().fill(Color.primary.opacity(resizing || contrast == .increased ? 0.65 : 0.40))
+                        .frame(width: 3, height: 30)
+                        .allowsHitTesting(false)
                 }
             }
             .frame(width: Self.dividerHitWidth)
@@ -202,7 +203,8 @@ struct WorkspaceView: View {
     private var conversationPane: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Button { collapsed.toggle() } label: { Image(systemName: "sidebar.left") }.help("切换侧栏")
+                Button { collapsed.toggle() } label: { Image(systemName: "sidebar.left") }
+                    .accessibilityLabel(collapsed ? "展开侧栏" : "收起侧栏").help("切换侧栏")
                 Text(model.selected?.displayTitle ?? "新对话").font(.system(size: 13, weight: .medium)).lineLimit(1)
                 Text(model.selected?.source ?? "本机").font(.caption).foregroundStyle(.secondary)
                 Spacer()
