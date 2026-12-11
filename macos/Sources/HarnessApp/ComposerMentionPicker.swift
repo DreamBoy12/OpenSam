@@ -230,7 +230,6 @@ struct ComposerMentionPopup: View {
     let onSelect: (DesktopAgentEntry) -> Void
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 14)
@@ -282,17 +281,7 @@ struct ComposerMentionPopup: View {
             }
         }
         .frame(width: 356)
-        .background {
-            if reduceTransparency {
-                shape.fill(Palette.paper)
-            } else {
-                ZStack {
-                    shape.fill(.regularMaterial)
-                    shape.fill(Palette.paper.opacity(scheme == .dark ? 0.68 : 0.78))
-                }
-            }
-        }
-        .workspaceGlass(in: shape)
+        .workspaceGlass(in: shape, material: .thick)
         .clipShape(shape)
         .shadow(color: .black.opacity(scheme == .dark ? 0.40 : 0.14), radius: 16, y: 6)
         .onHover { isHovered = $0 }

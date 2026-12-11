@@ -24,8 +24,12 @@ struct SettingsWorkspace: View {
 
                 }.padding(.horizontal, 18)
             }.frame(width: 202).frame(maxHeight: .infinity)
-                .workspaceGlass(in: Rectangle(), blurred: true).disabled(navigation.isBusy)
-            Divider()
+                .background {
+                    WorkspaceGlass(shape: Rectangle(), material: .regular, bordered: false)
+                        .ignoresSafeArea(.container, edges: .vertical)
+                }
+                .disabled(navigation.isBusy)
+            Divider().ignoresSafeArea(.container, edges: .vertical)
             Group {
                 switch navigation.page {
                 case .externalServices:

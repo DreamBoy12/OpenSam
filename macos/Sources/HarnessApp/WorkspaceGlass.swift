@@ -4,33 +4,27 @@ struct WorkspaceGlass<Surface: InsettableShape>: View {
     let shape: Surface
     var highlighted = false
     var focused = false
-    var blurred = false
+    var material: Material = .thin
+    var bordered = true
     var visible = true
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        let dark = scheme == .dark
         if visible {
             ZStack {
                 if reduceTransparency {
                     shape.fill(Palette.wash)
                 } else {
-                    // Headers and controls can sample the live backdrop. Repeated rows only need the tint and rim.
-                    if blurred {
-                        shape.fill(.ultraThinMaterial).opacity(highlighted ? 0.24 : 0.16)
-                    }
-                    shape.fill(.linearGradient(colors: dark
-                        ? [.white.opacity(0.08), .black.opacity(0.12)]
-                        : [.white.opacity(0.22), .white.opacity(0.04)],
-                        startPoint: .top, endPoint: .bottom))
-                    shape.inset(by: 1).strokeBorder(.linearGradient(
-                        colors: [.white.opacity(dark ? 0.22 : 0.80), .white.opacity(dark ? 0.03 : 0.24)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+                    shape.fill(material)
                 }
-                if highlighted { shape.fill(Color.primary.opacity(0.07)) }
-                shape.strokeBorder(Color.primary.opacity(focused ? 0.55 : reduceTransparency ? 0.32 : highlighted ? 0.25 : 0.16),
-                                   lineWidth: 1)
+                if highlighted { shape.fill(Color.primary.opacity(0.08)) }
+                if bordered {
+                    let strongEdge = contrast == .increased || reduceTransparency
+                    shape.strokeBorder(Color.primary.opacity(focused ? 0.65 : strongEdge ? 0.40 : 0.16),
+                                       lineWidth: focused ? 1.5 : 1 / displayScale)
+                }
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -40,9 +34,13 @@ struct WorkspaceGlass<Surface: InsettableShape>: View {
 
 extension View {
     func workspaceGlass<S: InsettableShape>(
-        in shape: S, highlighted: Bool = false, focused: Bool = false, blurred: Bool = false, visible: Bool = true
+        in shape: S, highlighted: Bool = false, focused: Bool = false,
+        material: Material = .thin, bordered: Bool = true, visible: Bool = true
     ) -> some View {
-        background { WorkspaceGlass(shape: shape, highlighted: highlighted, focused: focused, blurred: blurred, visible: visible) }
+        background {
+            WorkspaceGlass(shape: shape, highlighted: highlighted, focused: focused,
+                           material: material, bordered: bordered, visible: visible)
+        }
     }
 }
 
@@ -69,7 +67,7 @@ struct GlassTextField: View {
         }
         .padding(.horizontal, 10).padding(.vertical, icon == nil ? 6 : 10)
         .workspaceGlass(in: RoundedRectangle(cornerRadius: icon == nil ? 8 : 10),
-                        highlighted: focused, focused: focused, blurred: icon != nil)
+                        highlighted: focused, focused: focused, material: icon == nil ? .thin : .regular)
     }
 }
 
@@ -102,10 +100,6 @@ struct GlassButtonStyle: ButtonStyle {
                         ? (scheme == .dark ? Color.white.opacity(0.92) : Color(white: 0.14))
                         : accent.color
                     shape.fill(fill.opacity(configuration.isPressed ? 0.82 : 1))
-                        .overlay {
-                            shape.inset(by: 0.5).strokeBorder(
-                                Color.white.opacity(scheme == .dark ? 0.20 : 0.25), lineWidth: 0.75)
-                        }
                         .overlay {
                             if isFocused { shape.strokeBorder(Color.primary.opacity(0.6), lineWidth: 1.5) }
                         }

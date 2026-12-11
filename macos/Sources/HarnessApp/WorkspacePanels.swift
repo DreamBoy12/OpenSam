@@ -43,17 +43,7 @@ struct WorkspacePanelHost<Content: View>: View {
                     .accessibilityHidden(true)
                 let shape = RoundedRectangle(cornerRadius: 16)
                 panel.content
-                    .background {
-                        if reduceTransparency {
-                            shape.fill(Palette.paper)
-                        } else {
-                            ZStack {
-                                shape.fill(.regularMaterial)
-                                shape.fill(Palette.paper.opacity(scheme == .dark ? 0.62 : 0.72))
-                            }
-                        }
-                    }
-                    .workspaceGlass(in: shape)
+                    .workspaceGlass(in: shape, material: .thick)
                     .clipShape(shape)
                     .shadow(color: .black.opacity(scheme == .dark ? 0.42 : 0.16), radius: 18, y: 8)
                     .padding(20)

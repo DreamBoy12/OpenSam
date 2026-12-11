@@ -114,7 +114,8 @@ struct DocumentWatchSettingsView: View {
                         .font(.system(size: 12, weight: .medium))
                         .disabled(busy || !dirty)
                 }.frame(maxWidth: 760).padding(.horizontal, 44).padding(.vertical, 18).frame(maxWidth: .infinity)
-                    .workspaceGlass(in: Rectangle(), blurred: true)
+                    .workspaceGlass(in: Rectangle(), material: .regular, bordered: false)
+                    .overlay(alignment: .top) { Divider() }
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: model.documentWatchAvailable) {

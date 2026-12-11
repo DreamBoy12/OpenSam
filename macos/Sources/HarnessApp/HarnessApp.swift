@@ -564,7 +564,7 @@ struct ChatView: View {
                                         Label("回到最新消息", systemImage: "arrow.down")
                                             .font(.caption.weight(.medium))
                                             .padding(.horizontal, 14).padding(.vertical, 7)
-                                            .workspaceGlass(in: Capsule(), highlighted: true, blurred: true)
+                                            .workspaceGlass(in: Capsule(), highlighted: true, material: .regular)
                                             .contentShape(Capsule())
                                     }.buttonStyle(.plain)
                                         .shadow(color: .black.opacity(0.14), radius: 8, y: 2)
@@ -763,7 +763,7 @@ struct ChatView: View {
                         .disabled(!canSubmit)
                 }.font(.caption).foregroundStyle(.secondary)
             }.padding(16)
-                .workspaceGlass(in: shape, blurred: true)
+                .workspaceGlass(in: shape, material: .regular)
                 .contentShape(shape)
                 .overlay(ComposerBorder(shape: shape, hasContent: hasImages || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                                         hovered: composerHovered || receivingDrop, focused: composing, active: identityActive && !sendingHere && !model.creating))

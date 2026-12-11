@@ -79,7 +79,8 @@ struct PermissionsView: View {
                         .font(.system(size: 12, weight: .medium))
                         .disabled(!loaded || !dirty)
                 }.disabled(busy || !model.connected).frame(maxWidth: 760).padding(.horizontal, 44).padding(.vertical, 18).frame(maxWidth: .infinity)
-                    .workspaceGlass(in: Rectangle(), blurred: true)
+                    .workspaceGlass(in: Rectangle(), material: .regular, bordered: false)
+                    .overlay(alignment: .top) { Divider() }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task(id: model.connected ? "\(platform)/\(reloadCount)" : nil) {
