@@ -172,6 +172,57 @@ def mount_setup(app, routes, services=None):
         except LoopError as error:
             return {"message": str(error), "login": ""}
 
+    def display_identity(slot, entry, form):
+        from .component_identity import identity
+        result = identity(routes, slot, entry, form)
+        return {**result, "slot": slot, "model": form["model"],
+                "reception": form["profile"] if slot == "sam" else ""}
+
+    @app.get("/component-setup/{slot}/identity")
+    def component_identity(slot: str, revision: int):
+        form = component(slot)
+        if revision != form["revision"]:
+            raise HTTPException(409, "组件配置已更新，请重新载入。")
+        entry = next((a for k, _, _, _, a in slot_agents(routes.settings()) if k == slot), None)
+        result = display_identity(slot, entry, form)
+        if revision != component(slot)["revision"]:
+            raise HTTPException(409, "组件配置已更新，请重新载入。")
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.get("/desktop-agents/{agent_id}/identity")
+    def agent_identity(agent_id: str, revision: int):
+        settings = routes.settings()
+        if settings.revision != revision:
+            raise HTTPException(409, "Agent 配置已更新，请重新载入。")
+        for slot, _, _, _, entry in slot_agents(settings):
+            if entry and entry.id == agent_id:
+                slot = "sam" if slot == "sam-loop" else slot
+                form = component(slot)
+                result = display_identity(slot, entry, form)
+                if component(slot)["revision"] != form["revision"]:
+                    raise HTTPException(409, "组件配置已更新，请重新载入。")
+                break
+        else:
+            entry = next((a for a in settings.agents if a.id == agent_id and a.kind == "http"), None)
+            if not entry:
+                raise HTTPException(404, "找不到已保存的 Agent。")
+            result = display_identity("", entry, {"model": entry.model})
+        if routes.settings().revision != revision:
+            raise HTTPException(409, "Agent 配置已更新，请重新载入。")
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+    @app.get("/component-setup/trae-personal/access")
+    def trae_access():
+        from .component_identity import trae_helper
+        import subprocess
+        try:
+            reply = trae_helper("--check-access")
+        except (LoopError, OSError, subprocess.SubprocessError):
+            reply = ""
+        if reply not in {"ready", "permission-required"}:
+            raise HTTPException(503, "未收到当前助手的权限回执，请重试。")
+        return {"granted": reply == "ready"}
+
     @app.post("/component-setup/{slot}/check")
     def check(slot: str):
         from .desktop_services import StartupError

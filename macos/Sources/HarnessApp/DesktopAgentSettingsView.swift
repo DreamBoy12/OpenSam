@@ -156,10 +156,14 @@ struct DesktopAgentSettingsView: View {
     private func editor(_ item: DesktopAgentEntry, isDefault: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Agent 详情").font(.headline)
+            if !dirty, let saved = model.desktopAgents {
+                let endpoint = "/desktop-agents/" + item.id + "/identity?revision=" + String(saved.revision)
+                SetupIdentityView(endpoint: endpoint) { slot in
+                    navigation.setupSlot = slot
+                    navigation.select(.setup)
+                }.id(endpoint)
+            }
             if item.kind == "loop" {
-                Text("日常问答和看图使用 V4.1 Flash。V4 Pro 处理长对话和记忆整理，需要时会请 Flash 回看相关图片。任务不明确时，SAM 会先追问，再按各 Agent 擅长的任务分发。")
-                    .font(.callout).foregroundStyle(.secondary)
-                Button("配置 DeepSeek API Key") { navigation.select(.deepSeek) }
                 WeixinPairingView()
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
@@ -186,7 +190,7 @@ struct DesktopAgentSettingsView: View {
                     if !(item.native ?? "").isEmpty {
                         GridRow {
                             Text("程序配置")
-                            Button("打开配置引导") { navigation.select(.setup) }
+                            Text((item.program ?? "").isEmpty ? "使用本机默认客户端" : (item.program ?? ""))
                         }
                     } else if item.kind == "http" {
                         GridRow {

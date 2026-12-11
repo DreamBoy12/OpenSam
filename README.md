@@ -4,7 +4,7 @@ OpenSam 是 CyberSAM 的开源版本，把 macOS 桌面聊天和飞书、钉钉�
 
 [GitHub 仓库](https://github.com/DreamBoy12/OpenSam) · [Gitee 仓库](https://gitee.com/dreamboy0909/OpenSam) · [Apache-2.0 许可证](LICENSE)
 
-**当前开源版本为 0.5.3（构建 12）。** 首次使用，按[快速开始](#快速开始)构建桌面 App，然后选择一个项目文件夹，在「配置引导」中启用要使用的 Agent。已有安装可以直接查看[工作区与模型配置](#工作区与模型配置)。
+**当前开源版本为 0.5.4（构建 13）。** 首次使用，按[快速开始](#快速开始)构建桌面 App，然后选择一个项目文件夹，在「配置引导」中启用要使用的 Agent。已有安装可以直接查看[工作区与模型配置](#工作区与模型配置)。
 
 切换窗口或对话时，后台刷新被取消会保留上一次的结果。如果发送消息时连接中断，请先刷新原对话，确认消息是否送达。草稿会保留，方便在原对话重试。
 
@@ -93,6 +93,10 @@ open macos/dist/CyberSAM.app
 | Codex | 指定本机 CLI 和账号目录。需要登录时，点「复制终端登录命令」，在终端执行后回到 App 检测连接。 | 开源版提供一个 Codex。示例配置调用 `codex`，常规项目任务可指定模型，留空沿用 CLI 配置。 |
 | DeepSeek Harness | 选「本机客户端」，登录已安装的 DeepSeek Harness，按需指定程序和 CLI profile。 | 本机方式使用所选 profile，默认 `headless`，以只读方式运行项目任务。 |
 | TRAE 个人版 | 选「本机客户端」，在 TRAE 的 Agent 窗口打开同一项目，点「授权桌面助手…」，在 macOS 中允许 OpenSam TRAE Bridge 使用辅助功能。 | 本机方式沿用 TRAE 的模型选择。检测或派单时，OpenSam 会在项目的 `.trae/hooks.json` 登记回传 Hook，并保留已有 Hook。 |
+
+在「设置 → Agent」展开已保存的内置组件，点「配置此组件」会直接打开对应配置。配置页和详情页展示同一份已保存的登录信息。SAM 显示接待模型和推理模型，Codex 按所选 CLI 与账号目录核对登录身份，DeepSeek Harness 按所选 profile 区分客户端账号和模型凭据。API Key 仅显示掩码，短密钥完全隐藏。编辑后点「保存并检测连接」，收到模型回复后才会显示检测成功。
+
+TRAE 本机模式可点「重新检查权限」静默查询当前助手。若系统中已开启同名开关但仍提示未授权，点「在 Finder 中显示助手」，在 macOS 辅助功能设置中重新添加该助手。打开所选 TRAE 窗口的账号菜单后可刷新登录信息。项目实际收发通过「检测已保存的连接」验证。
 
 DeepSeek Harness 和 TRAE 也可选「兼容 HTTP 接口」，填写完整地址、模型 ID 和可选的 API Key。更换请求地址后，如新服务需要认证，须为该地址填写凭据。通过 App 保存的密钥由 macOS 钥匙串保管。SAM 官方接口也支持环境变量 `DEEPSEEK_API_KEY`。
 

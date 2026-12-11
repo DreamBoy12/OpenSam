@@ -27,7 +27,14 @@ struct ComponentSetupView: View {
     @State private var notice: String?
     @State private var pendingSlot: String?
     @State private var confirm = false
-    var samOnly = false
+    var samOnly: Bool
+    init(initialSlot: String = "sam", samOnly: Bool = false) {
+        self.samOnly = samOnly
+        _slot = State(initialValue: samOnly ? "sam" : initialSlot)
+    }
+    private struct Access: Decodable { let granted: Bool }
+    private var helper: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/OpenSam TRAE Bridge.app") }
+
 
     private let slots = ["sam", "codex", "deepseek-harness", "trae-personal"]
     private let names = ["SAM", "Codex", "DeepSeek Harness", "TRAE 个人版"]
@@ -56,6 +63,10 @@ struct ComponentSetupView: View {
                             Toggle("启用", isOn: $form.enabled)
                         }
                         if let status, !dirty { Text(status.message).font(.callout).foregroundStyle(.secondary) }
+                        if !dirty, let baseline {
+                            let endpoint = "/component-setup/" + slot + "/identity?revision=" + String(baseline.revision)
+                            SetupIdentityView(endpoint: endpoint).id(endpoint)
+                        }
                         if isClient {
                             Picker("接入方式", selection: $form.native) {
                                 Text("本机客户端").tag(true)
@@ -92,8 +103,9 @@ struct ComponentSetupView: View {
                             if slot == "trae-personal" {
                                 Text("检测和派单会在所选项目中登记 TRAE Hooks。请在 TRAE 的 Agent 窗口打开该项目，并允许桌面助手使用辅助功能。")
                                     .font(.callout).foregroundStyle(.secondary)
+                                Button("重新检查权限") { Task { await checkAccess() } }
+                                Button("在 Finder 中显示助手") { NSWorkspace.shared.activateFileViewerSelecting([helper]) }
                                 Button("授权桌面助手…") {
-                                    let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/OpenSam TRAE Bridge.app")
                                     NSWorkspace.shared.open(helper)
                                 }
                             }
@@ -112,12 +124,15 @@ struct ComponentSetupView: View {
                     Button("重新读取配置") { Task { await load() } }
                 }
                 if busy { ProgressView().controlSize(.small) }
-                if let notice { Text(notice).foregroundStyle(.secondary) }
-                if let error { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
+                if let notice { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green) }
+                if let error { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red).textSelection(.enabled) }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
         .task(id: slot + String(desktop.connected)) { if desktop.connected { await load() } }
-        .onChange(of: dirty) { navigation.hasUnsavedChanges = $0 }
+        .onChange(of: dirty) { modified in
+            navigation.hasUnsavedChanges = modified
+            if modified { notice = nil; error = nil }
+        }
         .onChange(of: navigation.requested) { if $0 != nil { confirm = true } }
         .confirmationDialog("放弃未保存的配置？", isPresented: $confirm) {
             Button("放弃更改", role: .destructive) {
@@ -150,6 +165,16 @@ struct ComponentSetupView: View {
         let url = form.program.isEmpty ? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) : URL(fileURLWithPath: form.program)
         if let url, Bundle(url: url)?.bundleIdentifier == bundle { NSWorkspace.shared.open(url) }
         else { error = "请选择已安装的客户端。" }
+    }
+
+    @MainActor private func checkAccess() async {
+        busy = true; error = nil; notice = nil
+        defer { busy = false }
+        do {
+            let state: Access = try await desktop.request("/component-setup/trae-personal/access")
+            if state.granted { notice = "当前桌面助手已获辅助功能授权。" }
+            else { error = "当前桌面助手尚未获授权。若同名开关已开启，请在 Finder 中定位当前助手，再到辅助功能设置重新添加。" }
+        } catch { self.error = error.localizedDescription }
     }
 
     @MainActor private func load() async {

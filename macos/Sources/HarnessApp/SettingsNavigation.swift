@@ -55,6 +55,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         lastPage = isCyberSAM ? .externalServices : .appearance
     }
 
+    var setupSlot = "sam"
+
     func open() { if !isPresented { select(lastPage) } }
     func toggle() { if isPresented { select(.chat) } else { open() } }
     func select(_ destination: SettingsPage) {

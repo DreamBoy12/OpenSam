@@ -48,7 +48,7 @@ struct SettingsWorkspace: View {
                             switch navigation.page {
                             case .appearance: AppearanceView(embedded: true)
                             case .projectWorkspace: ProjectWorkspaceView()
-                            case .setup: ComponentSetupView().id(model.connectionGeneration)
+                            case .setup: ComponentSetupView(initialSlot: navigation.setupSlot).id(model.connectionGeneration)
                             case .connection: ConnectionView(embedded: true)
                             case .service: ServiceView(embedded: true)
                             case .deepSeek: ComponentSetupView(samOnly: true).id(model.connectionGeneration)

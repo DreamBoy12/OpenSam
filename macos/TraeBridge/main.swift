@@ -284,14 +284,31 @@ func send(_ marker: String, continuing firstJob: String? = nil) throws {
     try press(sendButton)
 }
 
+// Only the client's account controls and signed-in account menu supply display names.
+func displayedAccount(_ label: String, inAccountControl: Bool) -> String? {
+    let prefix = #"(?i)^(?:(?:当前账号|当前帐号|当前账户|账号|帐号|账户|用户名|昵称|current account|account|username)\s*[:：（(]\s*|(?:signed in as|logged in as)\s+)"#
+    let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard inAccountControl || trimmed.lowercased().hasPrefix("signed in as ") || trimmed.hasPrefix("当前账号：") else { return nil }
+    if let range = trimmed.range(of: prefix, options: .regularExpression) {
+        let name = String(trimmed[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: " )）"))
+        if !name.isEmpty && name.count <= 128 && !name.contains("\n") { return name }
+    }
+    if inAccountControl, let range = trimmed.range(of: #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#, options: .regularExpression) {
+        return String(trimmed[range])
+    }
+    return nil
+}
+
 // Inspect visible account controls without activating a window, opening a menu, or posting input.
-func inspectAccount() -> [String: Bool] {
+func inspectAccount() -> [String: Any] {
     let trusted = AXIsProcessTrusted()
     let target = argument("--app-path").map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
+    let expectedPID = argument("--account-pid").flatMap(Int32.init)
     let running = NSRunningApplication.runningApplications(withBundleIdentifier: traeBundle).first {
-        target == nil || $0.bundleURL?.resolvingSymlinksInPath() == target
+        (target == nil || $0.bundleURL?.resolvingSymlinksInPath() == target) &&
+            (expectedPID == nil || $0.processIdentifier == expectedPID)
     }
-    var result = ["running": running != nil, "accessibility": trusted]
+    var result: [String: Any] = ["running": running != nil, "accessibility": trusted]
     guard trusted, let running else { return result }
     let app = AXUIElementCreateApplication(running.processIdentifier)
     AXUIElementSetMessagingTimeout(app, 0.35)
@@ -300,17 +317,34 @@ func inspectAccount() -> [String: Bool] {
     let signedOut: Set<String> = ["登录", "登录并打开 TRAE", "登录 TRAE", "登录以使用 TRAE", "Log in", "Sign in", "Sign in to TRAE"]
     let signedIn: Set<String> = ["退出登录", "登出", "账号与订阅", "前往账号管理", "Sign out", "Log out", "Account & Subscription"]
     var seenIn = false, seenOut = false
+    var accounts = Set<String>()
     for window in windows {
         for element in nodes(window) {
-            guard ["AXButton", "AXLink", "AXMenuItem", "AXPopUpButton"].contains(text(element, kAXRoleAttribute)) else { continue }
+            let role = text(element, kAXRoleAttribute)
+            if role == "AXMenu", expectedPID != nil {
+                let entries = value(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+                let names = entries.map { text($0, kAXTitleAttribute) }
+                if names.contains(where: signedIn.contains) {
+                    for name in names { if let account = displayedAccount(name, inAccountControl: true) { accounts.insert(account) } }
+                }
+            }
+            guard ["AXButton", "AXLink", "AXMenuItem", "AXPopUpButton"].contains(role) else { continue }
             let labels = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute].map {
                 text(element, $0).trimmingCharacters(in: .whitespacesAndNewlines)
             }
             seenIn = seenIn || labels.contains(where: signedIn.contains)
             seenOut = seenOut || labels.contains(where: signedOut.contains)
+            if expectedPID != nil {
+                let id = text(element, kAXIdentifierAttribute).lowercased()
+                let accountControl = ["account", "avatar", "profile"].contains(where: { id.contains($0) })
+                for label in labels {
+                    if let account = displayedAccount(label, inAccountControl: accountControl) { accounts.insert(account) }
+                }
+            }
         }
     }
     if seenIn != seenOut { result["authorized"] = seenIn }
+    if !seenOut, accounts.count == 1, let account = accounts.first { result["account"] = account }
     return result
 }
 

@@ -173,7 +173,7 @@ final class DesktopModel: ObservableObject {
               let url = URL(string: "http://127.0.0.1:\(activePort)\(path)") else { throw APIError(message: "端口格式无效") }
         var req = URLRequest(url: url)
         req.httpMethod = method; req.httpBody = body
-        if path == "/desktop-agents/deepseek-key" || path.hasPrefix("/component-setup") {
+        if path == "/desktop-agents/deepseek-key" || path.hasPrefix("/component-setup") || path.contains("/identity?") {
             req.cachePolicy = .reloadIgnoringLocalCacheData
             req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         }

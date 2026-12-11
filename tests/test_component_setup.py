@@ -69,6 +69,37 @@ class ComponentSetupTests(unittest.TestCase):
                 provider.credential()
             self.assertNotIn(form["key"].encode(), DesktopStore(self.config).path.read_bytes())
 
+    def test_identity_uses_saved_revision_and_hides_keys(self):
+        path = "/component-setup/sam/identity"
+        form = self.form("sam")
+        secret = "test-not-a-real-credential"
+        with patch.dict("os.environ", DEEPSEEK_API_KEY=secret), patch(
+                "im_bridge.deepseek_credentials.DeepSeekCredentials.read", return_value=secret):
+            response = self.client.get(path, params={"revision": form["revision"]})
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn(secret, response.text)
+            self.assertEqual(response.json()["display"], "test-•••••ntial")
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            settings = self.client.get("/desktop-agents").json()
+            agent = next(a for a in settings["agents"] if a["kind"] == "loop")
+            detail = self.client.get("/desktop-agents/" + agent["id"] + "/identity",
+                                     params={"revision": settings["revision"]})
+            self.assertEqual(detail.json(), response.json())
+        self.assertEqual(self.client.get(path, params={"revision": 999}).status_code, 409)
+        from im_bridge.component_identity import key_display
+        self.assertEqual(key_display("short")["display"], "")
+
+    def test_trae_permission_receipt_and_invalid_response(self):
+        path = "/component-setup/trae-personal/access"
+        for reply, expected in (("ready", True), ("permission-required", False), ("", None)):
+            with self.subTest(reply=reply), patch("im_bridge.component_identity.trae_helper", return_value=reply) as helper:
+                response = self.client.get(path)
+                helper.assert_called_once_with("--check-access")
+                if expected is None:
+                    self.assertEqual(response.status_code, 503)
+                else:
+                    self.assertEqual(response.json(), {"granted": expected})
+
     def test_workspace_routes_native_and_rejects_stale_selection(self):
         item = dict(self.form("deepseek-harness"), native=True, enabled=True, profile="work")
         self.assertEqual(self.save("deepseek-harness", item).status_code, 200)
